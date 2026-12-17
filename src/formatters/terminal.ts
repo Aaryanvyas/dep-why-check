@@ -60,7 +60,7 @@ export function formatTerminal(
   // Header
   lines.push('');
   if (!report.graph.found) {
-    lines.push(c.bold(c.cyan(`why ${report.packageName}`)));
+    lines.push(c.bold(c.cyan(`depwhy ${report.packageName}`)));
     lines.push(c.dim('─'.repeat(56)));
     lines.push(`${c.yellow('!')} ${report.verdict.headline}`);
     lines.push('');
@@ -73,7 +73,7 @@ export function formatTerminal(
       : report.size.formatted;
 
   lines.push(
-    `${c.bold(c.cyan(`why ${report.packageName}`))}  ${c.dim(`v${versionLabel}`)}  ${c.dim('·')}  ${c.bold(totalSizeLabel)}`,
+    `${c.bold(c.cyan(`depwhy ${report.packageName}`))}  ${c.dim(`v${versionLabel}`)}  ${c.dim('·')}  ${c.bold(totalSizeLabel)}`,
   );
   lines.push(c.dim('─'.repeat(56)));
 
@@ -196,16 +196,25 @@ export function formatTerminal(
   if (report.registry.skippedReason) {
     lines.push(`  ${c.dim(`registry check skipped: ${report.registry.skippedReason}`)}`);
   } else {
-    const primaryVersion = report.graph.instances[0]?.version ?? 'unknown';
     const latest = report.registry.latestVersion ?? 'unknown';
-    const installedDate = formatDate(
-      report.registry.installedPublishDate ?? report.registry.lastPublishDate,
-    );
     const latestDate = formatDate(report.registry.latestPublishDate);
     const depNote = report.registry.deprecated ? c.red(` [DEPRECATED: ${report.registry.deprecated}]`) : '';
-    lines.push(
-      `  Installed v${primaryVersion} published: ${installedDate}  ${c.dim('·')}  Latest: v${latest} (${latestDate})${depNote}`,
-    );
+    if (versions.length > 1) {
+      const perVer = versions
+        .map((v) => `v${v} (${formatDate(report.registry.versionPublishDates?.[v])})`)
+        .join(', ');
+      lines.push(
+        `  Installed: ${perVer}  ${c.dim('·')}  Latest: v${latest} (${latestDate})${depNote}`,
+      );
+    } else {
+      const primaryVersion = versions[0] ?? 'unknown';
+      const installedDate = formatDate(
+        report.registry.installedPublishDate ?? report.registry.lastPublishDate,
+      );
+      lines.push(
+        `  Installed v${primaryVersion} published: ${installedDate}  ${c.dim('·')}  Latest: v${latest} (${latestDate})${depNote}`,
+      );
+    }
   }
 
   if (report.vulnerabilities.skippedReason) {

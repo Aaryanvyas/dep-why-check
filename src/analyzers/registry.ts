@@ -61,13 +61,15 @@ function formatErrorReason(err: unknown, source: 'registry' | 'OSV', timeoutMs: 
  */
 export async function fetchRegistryInfo(
   packageName: string,
-  installedVersion: string,
+  installedVersions: string | string[],
   options: { offline?: boolean; timeoutMs?: number; fetchFn?: FetchLike } = {},
 ): Promise<RegistryInfo> {
   if (options.offline) {
     return { skippedReason: 'offline mode' };
   }
 
+  const versions = Array.isArray(installedVersions) ? installedVersions : [installedVersions];
+  const primaryVersion = versions[0] ?? '0.0.0';
   const fetchFn = options.fetchFn ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const url = `https://registry.npmjs.org/${encodeURIComponent(packageName)}`;
@@ -84,14 +86,21 @@ export async function fetchRegistryInfo(
 
     const data = (await res.json()) as NpmPackument;
     const latestVersion = data['dist-tags']?.latest;
-    const installedPublishDate = data.time?.[installedVersion];
+    const versionPublishDates: Record<string, string> = {};
+    for (const v of versions) {
+      if (data.time?.[v]) {
+        versionPublishDates[v] = data.time[v];
+      }
+    }
+    const installedPublishDate = versionPublishDates[primaryVersion];
     const latestPublishDate = latestVersion ? data.time?.[latestVersion] : undefined;
     const lastPublishDate = installedPublishDate ?? latestPublishDate ?? data.time?.modified;
-    const deprecated = data.versions?.[installedVersion]?.deprecated;
+    const deprecated = data.versions?.[primaryVersion]?.deprecated;
 
     return {
       latestVersion,
       installedPublishDate,
+      versionPublishDates: Object.keys(versionPublishDates).length > 0 ? versionPublishDates : undefined,
       latestPublishDate,
       lastPublishDate,
       deprecated,

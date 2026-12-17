@@ -25,8 +25,8 @@ describe('CLI', () => {
     expect(logSpy).toHaveBeenCalledTimes(1);
     expect(logSpy.mock.calls[0][0]).toBe(HELP_TEXT);
     expect(logSpy.mock.calls[0][0]).toMatchInlineSnapshot(`
-      "Usage: why <package> [options]
-             npx depcheck-why <package> [options]
+      "Usage: depwhy <package> [options]
+             npx depwhy <package> [options]
 
       Explain why a package is in your JS project's dependency tree, in plain English.
 
@@ -40,9 +40,9 @@ describe('CLI', () => {
         -v, --version  Show version number
 
       Examples:
-        why lodash
-        why debug --offline
-        npx depcheck-why chalk --json"
+        depwhy lodash
+        depwhy debug --offline
+        npx depwhy chalk --json"
     `);
     logSpy.mockRestore();
   });
@@ -167,6 +167,31 @@ describe('CLI', () => {
     const report = await inspectPackage('shared', { cwd: tmpDir, offline: true });
     const rendered = formatTerminal(report, { color: false });
     expect(rendered).toContain('1 of 2 copies ships to production.');
+    expect(rendered).toContain('Affects 2 direct dependencies.');
+  });
+
+  it('shows publish dates per installed version when multiple versions exist', async () => {
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('registry.npmjs.org')) {
+        return new Response(
+          JSON.stringify({
+            'dist-tags': { latest: '2.1.3' },
+            time: {
+              '2.0.0': '2017-05-16T12:26:06.610Z',
+              '2.1.3': '2020-12-08T13:54:35.223Z',
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ vulns: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    const report = await inspectPackage('ms', { cwd: fixtureDir, fetchFn: mockFetch });
+    const rendered = formatTerminal(report, { color: false });
+    expect(rendered).toContain('depwhy ms');
+    expect(rendered).toContain('Installed: v2.0.0 (2017-05-16), v2.1.3 (2020-12-08)');
   });
 });
 

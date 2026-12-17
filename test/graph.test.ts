@@ -143,4 +143,33 @@ describe('lockfile + graph analyzer (real fixtures)', () => {
       'cycle-b',
     ]);
   });
+
+  it('splits peer-only affectedRootDeps from non-peer affectedRootDeps', () => {
+    const graph = parseNpmLockfile({
+      name: 'peer-split-app',
+      version: '1.0.0',
+      lockfileVersion: 3,
+      packages: {
+        '': {
+          name: 'peer-split-app',
+          version: '1.0.0',
+          dependencies: { 'express-session': '1.0.0' },
+          devDependencies: { 'connect-redis': '1.0.0' },
+        },
+        'node_modules/connect-redis': {
+          version: '1.0.0',
+          dev: true,
+          peerDependencies: { 'express-session': '^1.0.0' },
+        },
+        'node_modules/express-session': {
+          version: '1.0.0',
+          dependencies: { ms: '2.0.0' },
+        },
+        'node_modules/ms': { version: '2.0.0' },
+      },
+    });
+    const analysis = analyzeGraph(graph, 'ms');
+    expect(analysis.blastRadius.affectedRootDeps).toEqual(['express-session']);
+    expect(analysis.blastRadius.peerAffectedRootDeps).toEqual(['connect-redis']);
+  });
 });

@@ -344,5 +344,18 @@ describe('verdict engine (plain-english)', () => {
     expect(verdict.headline).toContain('upgrade to 4.18.1');
     expect(verdict.headline).toContain('2 known vulnerabilities');
   });
+
+  it('picks max semver fixedVersion and notes when an advisory has no fix available', () => {
+    const vulns: VulnerabilityResult = {
+      vulnerabilities: [
+        { id: 'GHSA-1', summary: 'Issue 1', fixedVersion: '4.17.21' },
+        { id: 'GHSA-2', summary: 'Issue 2', fixedVersion: '4.17.19' },
+        { id: 'GHSA-3', summary: 'Unfixed issue' },
+      ],
+    };
+    const verdict = buildVerdict(makeGraph(), unusedUsage, cleanRegistry, vulns);
+    expect(verdict.headline).toContain('upgrade to 4.17.21 (1 with no fix available)');
+    expect(verdict.headline).toContain('3 known vulnerabilities');
+  });
 });
 

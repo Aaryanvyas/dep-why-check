@@ -6,6 +6,17 @@ import type {
   VulnerabilityResult,
 } from '../types.js';
 
+function compareSemver(a: string, b: string): number {
+  const pa = a.split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) {
+      return (pa[i] ?? 0) - (pb[i] ?? 0);
+    }
+  }
+  return a.localeCompare(b);
+}
+
 /**
  * Synthesize graph, usage, registry, and vulnerability data into a plain-English
  * verdict explaining why the package is present and whether it is likely safe to remove.
@@ -248,14 +259,22 @@ export function buildVerdict(
   if (vulnCount > 0) {
     const fixedVersions = vulnerabilities.vulnerabilities
       .map((v) => v.fixedVersion)
-      .filter((v): v is string => Boolean(v));
-    const upgradeTarget = fixedVersions[fixedVersions.length - 1] ?? registry.latestVersion;
+      .filter((v): v is string => Boolean(v))
+      .sort(compareSemver);
+    const unfixedCount = vulnCount - fixedVersions.length;
+    const upgradeTarget = fixedVersions[fixedVersions.length - 1];
     const vulnLabel = `${vulnCount} known ${vulnCount === 1 ? 'vulnerability' : 'vulnerabilities'}`;
-    if (safeToRemove === 'no') {
-      headline = `${headline}; upgrade${upgradeTarget ? ` to ${upgradeTarget}` : ''} (${vulnLabel})`;
+
+    let action = '';
+    if (upgradeTarget && unfixedCount > 0) {
+      action = `upgrade to ${upgradeTarget} (${unfixedCount} with no fix available)`;
+    } else if (upgradeTarget) {
+      action = `upgrade to ${upgradeTarget}`;
     } else {
-      headline = `${headline} (${vulnLabel}${upgradeTarget ? `; upgrade to ${upgradeTarget}` : ''})`;
+      action = 'no fix available';
     }
+
+    headline = `${headline}; ${action} (${vulnLabel})`;
   }
 
   return {

@@ -134,6 +134,7 @@ export interface UsageAnalysis {
 export interface RegistryInfo {
   latestVersion?: string;
   installedPublishDate?: string;
+  versionPublishDates?: Record<string, string>;
   latestPublishDate?: string;
   lastPublishDate?: string;
   deprecated?: string;

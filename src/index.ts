@@ -47,12 +47,13 @@ export async function inspectPackage(
     };
   }
 
-  const primaryVersion = graphAnalysis.instances[0].version;
+  const uniqueVersions = [...new Set(graphAnalysis.instances.map((i) => i.version))];
+  const primaryVersion = uniqueVersions[0];
 
   const [size, usage, registry, vulnerabilities] = await Promise.all([
     analyzeSize(cwd, graphAnalysis.instances),
     analyzeUsage(cwd, packageName),
-    fetchRegistryInfo(packageName, primaryVersion, {
+    fetchRegistryInfo(packageName, uniqueVersions, {
       offline: options.offline,
       fetchFn: options.fetchFn,
     }),

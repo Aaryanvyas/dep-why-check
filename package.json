@@ -1,30 +1,26 @@
 {
-  "name": "depcheck-why",
+  "name": "depwhy",
   "version": "0.1.0",
   "description": "Explain why a package is in your JS project's dependency tree, in plain English.",
   "type": "module",
   "bin": {
-    "why": "dist/cli.js",
-    "depcheck-why": "dist/cli.js"
+    "depwhy": "./dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
     "build": "tsc",
-    "prepublishOnly": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/dewolf/depcheck-why.git"
   },
   "keywords": [
     "dependencies",
@@ -32,7 +28,8 @@
     "npm",
     "cli",
     "depcheck",
-    "why"
+    "why",
+    "depwhy"
   ],
   "license": "MIT",
   "devDependencies": {

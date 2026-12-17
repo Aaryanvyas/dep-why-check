@@ -8,8 +8,8 @@ import { formatJson } from './formatters/json.js';
 import { formatTerminal } from './formatters/terminal.js';
 import { inspectPackage } from './index.js';
 
-export const HELP_TEXT = `Usage: why <package> [options]
-       npx depcheck-why <package> [options]
+export const HELP_TEXT = `Usage: depwhy <package> [options]
+       npx depwhy <package> [options]
 
 Explain why a package is in your JS project's dependency tree, in plain English.
 
@@ -23,9 +23,9 @@ Options:
   -v, --version  Show version number
 
 Examples:
-  why lodash
-  why debug --offline
-  npx depcheck-why chalk --json`;
+  depwhy lodash
+  depwhy debug --offline
+  npx depwhy chalk --json`;
 
 async function getVersion(): Promise<string> {
   try {
