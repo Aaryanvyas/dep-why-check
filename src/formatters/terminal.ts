@@ -26,15 +26,15 @@ function makeColors(enabled: boolean): Colors {
 
 function formatChain(chain: DependencyChain, c: Colors): string {
   if (chain.steps.length === 0) return c.dim('(unknown chain)');
-  return chain.steps
+  const pathStr = chain.steps
     .map((step, idx) => {
       const label = step.alias
         ? `${step.alias} (alias of ${step.name}@${step.version})`
         : `${step.name}@${step.version}`;
-      const tag = step.kind && idx > 0 ? c.dim(` [${step.kind}]`) : '';
-      return `${idx === 0 ? c.bold(label) : label}${tag}`;
+      return idx === 0 ? c.bold(label) : label;
     })
     .join(c.dim(' -> '));
+  return `${pathStr} ${c.dim(`[${chain.rootKind}]`)}`;
 }
 
 function formatDate(iso: string | undefined): string {
@@ -91,6 +91,16 @@ export function formatTerminal(
   for (const note of report.verdict.explanation) {
     lines.push(`  ${c.dim('•')} ${note}`);
   }
+  const affectedCount = report.graph.blastRadius.affectedRootDeps.length;
+  if (affectedCount > 0) {
+    const depWord = affectedCount === 1 ? 'dependency' : 'dependencies';
+    const detail = options.verbose
+      ? `: ${report.graph.blastRadius.affectedRootDeps.join(', ')}`
+      : '';
+    lines.push(
+      `  ${c.dim('•')} Affects ${affectedCount} of your direct ${depWord}${detail}.`,
+    );
+  }
 
   // Dependency chains
   lines.push('');
@@ -129,9 +139,13 @@ export function formatTerminal(
   lines.push('');
   lines.push(c.bold('Source Usage'));
   const fileWord = report.usage.scannedFiles === 1 ? 'file' : 'files';
+  const dirCount = report.usage.scannedDirs.length;
+  const dirWord = dirCount === 1 ? 'directory' : 'directories';
   const dirsText =
-    report.usage.scannedDirs.length > 0
-      ? ` in ${report.usage.scannedDirs.join(', ')}`
+    dirCount > 0
+      ? options.verbose
+        ? ` across ${dirCount} ${dirWord} (${report.usage.scannedDirs.join(', ')})`
+        : ` across ${dirCount} ${dirWord}`
       : '';
   if (report.usage.hits.length === 0) {
     if (report.usage.scannedFiles === 0) {

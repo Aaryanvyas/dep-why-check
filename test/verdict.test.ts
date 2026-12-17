@@ -75,7 +75,8 @@ describe('verdict engine (plain-english)', () => {
     };
     const verdict = buildVerdict(makeGraph(), usage, cleanRegistry, noVulns);
     expect(verdict.safeToRemove).toBe('no');
-    expect(verdict.headline).toBe('DO NOT REMOVE: imported in src/index.ts:3');
+    expect(verdict.headline).toBe('imported in src/index.ts:3');
+    expect(verdict.headline).not.toContain('DO NOT REMOVE');
     expect(verdict.headline).not.toContain('peer');
     expect(verdict.whatWouldBreak.some((w) => w.includes('src/index.ts'))).toBe(true);
   });
@@ -287,7 +288,7 @@ describe('verdict engine (plain-english)', () => {
       },
     });
     const verdict = buildVerdict(aliasGraph, unusedUsage, cleanRegistry, noVulns);
-    expect(verdict.headline).toContain('pulled in transitively by express');
+    expect(verdict.headline).toContain('ms is pulled in by debug');
     expect(verdict.headline).toContain('direct alias my-ms can be removed independently');
     expect(verdict.explanation.some((e) => e.includes('both transitively') && e.includes('my-ms'))).toBe(true);
     expect(verdict.whatWouldBreak.some((w) => w.includes('app (via my-ms)'))).toBe(true);
@@ -305,6 +306,22 @@ describe('verdict engine (plain-english)', () => {
     const verdict = buildVerdict(makeGraph(), configUsage, cleanRegistry, noVulns);
     expect(verdict.safeToRemove).toBe('no');
     expect(verdict.whatWouldBreak.some((w) => w.includes('Referenced in config'))).toBe(true);
+  });
+
+  it('truncates transitive headline at 3 direct dependents with (+N more)', () => {
+    const manyDepsGraph = makeGraph({
+      packageName: 'ms',
+      blastRadius: {
+        isDirectDependency: false,
+        directKinds: [],
+        directDependents: ['a', 'b', 'c', 'd', 'e'],
+        affectedRootDeps: ['root-a', 'root-b'],
+        requiredByPeer: [],
+      },
+    });
+    const verdict = buildVerdict(manyDepsGraph, unusedUsage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('caution');
+    expect(verdict.headline).toBe('ms is pulled in by a, b, c (+2 more).');
   });
 });
 

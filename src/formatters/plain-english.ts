@@ -73,21 +73,22 @@ export function buildVerdict(
       `${packageName} is a direct dependency (${kindsLabel}) in your project's package.json.`,
     );
   } else {
-    const parents =
-      blastRadius.affectedRootDeps.length > 0
-        ? blastRadius.affectedRootDeps.join(', ')
-        : blastRadius.directDependents.join(', ');
+    const directDeps = blastRadius.directDependents;
+    const depSummary =
+      directDeps.length > 3
+        ? `${directDeps.slice(0, 3).join(', ')} (+${directDeps.length - 3} more)`
+        : directDeps.join(', ');
 
-    if (parents && aliasedInstances.length > 0) {
+    if (depSummary && aliasedInstances.length > 0) {
       const aliases = aliasedInstances
         .map((i) => `${i.alias} (alias of ${i.name}@${i.version})`)
         .join(', ');
       explanation.push(
-        `${packageName} is installed both transitively (pulled in by ${parents}) and as a direct npm alias (${aliases}), which you can remove independently in package.json.`,
+        `${packageName} is installed both transitively (pulled in by ${depSummary}) and as a direct npm alias (${aliases}), which you can remove independently in package.json.`,
       );
-    } else if (parents) {
+    } else if (depSummary) {
       explanation.push(
-        `${packageName} is a transitive dependency pulled in by ${parents}.`,
+        `${packageName} is a transitive dependency pulled in by ${depSummary}.`,
       );
     } else if (aliasedInstances.length > 0) {
       const aliases = aliasedInstances
@@ -204,18 +205,18 @@ export function buildVerdict(
     const firstHit = usage.hits.find(
       (h) => h.kind === 'import' || h.kind === 'require' || h.kind === 'dynamic-import',
     )!;
-    headline = `DO NOT REMOVE: imported in ${firstHit.file}:${firstHit.line}`;
+    headline = `imported in ${firstHit.file}:${firstHit.line}`;
   } else if (usage.isUsedInScripts) {
     safeToRemove = 'no';
     const firstScript = usage.hits.find((h) => h.kind === 'script')!;
-    headline = `DO NOT REMOVE: referenced in ${firstScript.specifier}`;
+    headline = `referenced in ${firstScript.specifier}`;
   } else if (usage.isUsedInConfig) {
     safeToRemove = 'no';
     const firstCfg = usage.hits.find((h) => h.kind === 'config')!;
-    headline = `DO NOT REMOVE: referenced in ${firstCfg.file}:${firstCfg.line}`;
+    headline = `referenced in ${firstCfg.file}:${firstCfg.line}`;
   } else if (blastRadius.requiredByPeer.length > 0) {
     safeToRemove = 'no';
-    headline = `Do not remove ${packageName} — required as a peer dependency by ${blastRadius.requiredByPeer.join(', ')}.`;
+    headline = `required as a peer dependency by ${blastRadius.requiredByPeer.join(', ')}`;
   } else if (isOptional) {
     safeToRemove = 'caution';
     headline = `${packageName} is an optional/platform-specific dependency — verify platform requirements before removing.`;
@@ -227,12 +228,16 @@ export function buildVerdict(
     headline = `${packageName} appears unused and is likely safe to remove.`;
   } else if (!blastRadius.isDirectDependency) {
     safeToRemove = 'caution';
-    const rootList = blastRadius.affectedRootDeps.join(', ') || 'parent packages';
+    const directDeps = blastRadius.directDependents;
+    const depSummary =
+      directDeps.length > 3
+        ? `${directDeps.slice(0, 3).join(', ')} (+${directDeps.length - 3} more)`
+        : directDeps.join(', ') || 'parent packages';
     if (aliasedInstances.length > 0) {
       const aliasNames = aliasedInstances.map((i) => i.alias).join(', ');
-      headline = `${packageName} is pulled in transitively by ${rootList}, but direct alias ${aliasNames} can be removed independently.`;
+      headline = `${packageName} is pulled in by ${depSummary}; direct alias ${aliasNames} can be removed independently.`;
     } else {
-      headline = `${packageName} is a transitive dependency; remove or update ${rootList} instead.`;
+      headline = `${packageName} is pulled in by ${depSummary}.`;
     }
   } else {
     safeToRemove = 'caution';

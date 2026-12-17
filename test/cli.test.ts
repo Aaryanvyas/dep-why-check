@@ -86,12 +86,15 @@ describe('CLI', () => {
     expect(msRendered).toContain('total');
     expect(msRendered).toContain('my-ms (alias of ms@');
     expect(msRendered).toContain('express-app (via my-ms)');
-    expect(msRendered).toContain('scanned 1 file in src');
+    expect(msRendered).toContain('scanned 1 file across 1 directory');
+    expect(msRendered).toContain('Affects 1 of your direct dependency.');
     expect(msRendered).toContain('(--verbose for details)');
     expect(msRendered).not.toContain('Checked / Not checked');
 
     const msVerbose = formatTerminal(msReport, { color: false, verbose: true });
     expect(msVerbose).toContain('Checked / Not checked');
+    expect(msVerbose).toContain('Affects 1 of your direct dependency: express.');
+    expect(msVerbose).toContain('scanned 1 file across 1 directory (src)');
 
     const rimrafReport = await inspectPackage('rimraf', { cwd: fixtureDir, offline: true });
     const rimrafRendered = formatTerminal(rimrafReport, { color: false });
@@ -109,6 +112,15 @@ describe('CLI', () => {
     expect(lodashReport.verdict.safeToRemove).toBe('no');
     expect(lodashReport.size.installedOnDisk).toBe(true);
     expect(lodashReport.size.bytes).toBeGreaterThan(0);
+    const lodashRendered = formatTerminal(lodashReport, { color: false });
+    expect(lodashRendered).not.toContain('DO NOT REMOVE — DO NOT REMOVE');
+  });
+
+  it('labels chains by root kind and collapses directory list unless --verbose is passed', async () => {
+    const msReport = await inspectPackage('ms', { cwd: fixtureDir, offline: true });
+    const rendered = formatTerminal(msReport, { color: false });
+    expect(rendered).toContain('express-app@1.0.0 -> express@4.22.3 -> debug@2.6.9 -> ms@2.0.0 [prod]');
+    expect(rendered).not.toContain('express@4.22.3 [prod] ->');
   });
 });
 
