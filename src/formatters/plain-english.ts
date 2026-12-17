@@ -26,7 +26,7 @@ export function buildVerdict(
       ? `source files (${usage.scannedFiles} ${usage.scannedFiles === 1 ? 'file' : 'files'})`
       : 'source files (0 found)',
     'package.json scripts',
-    'config files (*.config.*, .babelrc, .eslintrc*, .github/workflows/*)',
+    'config files (*.config.*, .babelrc, .eslintrc*, .github/workflows/*, .husky/*, Dockerfile, package.json config keys)',
   ];
   const notChecked: string[] = [
     'dynamic require(variable) / string-constructed imports',
@@ -199,14 +199,23 @@ export function buildVerdict(
   let safeToRemove: Verdict['safeToRemove'];
   let headline: string;
 
-  if (
-    usage.isUsedInSource ||
-    usage.isUsedInScripts ||
-    usage.isUsedInConfig ||
-    blastRadius.requiredByPeer.length > 0
-  ) {
+  if (usage.isUsedInSource) {
     safeToRemove = 'no';
-    headline = `Do not remove ${packageName} — your project or its peer dependents rely on it.`;
+    const firstHit = usage.hits.find(
+      (h) => h.kind === 'import' || h.kind === 'require' || h.kind === 'dynamic-import',
+    )!;
+    headline = `DO NOT REMOVE: imported in ${firstHit.file}:${firstHit.line}`;
+  } else if (usage.isUsedInScripts) {
+    safeToRemove = 'no';
+    const firstScript = usage.hits.find((h) => h.kind === 'script')!;
+    headline = `DO NOT REMOVE: referenced in ${firstScript.specifier}`;
+  } else if (usage.isUsedInConfig) {
+    safeToRemove = 'no';
+    const firstCfg = usage.hits.find((h) => h.kind === 'config')!;
+    headline = `DO NOT REMOVE: referenced in ${firstCfg.file}:${firstCfg.line}`;
+  } else if (blastRadius.requiredByPeer.length > 0) {
+    safeToRemove = 'no';
+    headline = `Do not remove ${packageName} — required as a peer dependency by ${blastRadius.requiredByPeer.join(', ')}.`;
   } else if (isOptional) {
     safeToRemove = 'caution';
     headline = `${packageName} is an optional/platform-specific dependency — verify platform requirements before removing.`;
@@ -219,7 +228,12 @@ export function buildVerdict(
   } else if (!blastRadius.isDirectDependency) {
     safeToRemove = 'caution';
     const rootList = blastRadius.affectedRootDeps.join(', ') || 'parent packages';
-    headline = `${packageName} is a transitive dependency; remove or update ${rootList} instead.`;
+    if (aliasedInstances.length > 0) {
+      const aliasNames = aliasedInstances.map((i) => i.alias).join(', ');
+      headline = `${packageName} is pulled in transitively by ${rootList}, but direct alias ${aliasNames} can be removed independently.`;
+    } else {
+      headline = `${packageName} is a transitive dependency; remove or update ${rootList} instead.`;
+    }
   } else {
     safeToRemove = 'caution';
     headline = `${packageName} is unused in source, but other installed packages depend on it.`;

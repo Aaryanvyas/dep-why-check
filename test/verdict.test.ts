@@ -75,6 +75,8 @@ describe('verdict engine (plain-english)', () => {
     };
     const verdict = buildVerdict(makeGraph(), usage, cleanRegistry, noVulns);
     expect(verdict.safeToRemove).toBe('no');
+    expect(verdict.headline).toBe('DO NOT REMOVE: imported in src/index.ts:3');
+    expect(verdict.headline).not.toContain('peer');
     expect(verdict.whatWouldBreak.some((w) => w.includes('src/index.ts'))).toBe(true);
   });
 
@@ -285,6 +287,8 @@ describe('verdict engine (plain-english)', () => {
       },
     });
     const verdict = buildVerdict(aliasGraph, unusedUsage, cleanRegistry, noVulns);
+    expect(verdict.headline).toContain('pulled in transitively by express');
+    expect(verdict.headline).toContain('direct alias my-ms can be removed independently');
     expect(verdict.explanation.some((e) => e.includes('both transitively') && e.includes('my-ms'))).toBe(true);
     expect(verdict.whatWouldBreak.some((w) => w.includes('app (via my-ms)'))).toBe(true);
   });

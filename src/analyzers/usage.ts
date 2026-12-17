@@ -38,6 +38,8 @@ function isConfigFile(relPath: string): boolean {
   if (/^\.babelrc(?:\.[^.]+)?$/i.test(base)) return true;
   if (/^\.eslintrc(?:\.[^.]+)?$/i.test(base)) return true;
   if (/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(relPath)) return true;
+  if (/^\.husky\/[^/]+$/i.test(relPath)) return true;
+  if (/^Dockerfile(?:\..+)?$/i.test(base)) return true;
   return false;
 }
 
@@ -58,8 +60,8 @@ async function collectFiles(
   let hasScannedFileInDir = false;
   for (const entry of entries) {
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name) && entry.name !== '.github') continue;
-      if (entry.name.startsWith('.') && entry.name !== '.github') continue;
+      if (SKIP_DIRS.has(entry.name)) continue;
+      if (entry.name.startsWith('.') && entry.name !== '.github' && entry.name !== '.husky') continue;
       await collectFiles(
         rootDir,
         path.resolve(currentDir, entry.name),
@@ -137,14 +139,17 @@ function scanConfigContent(
   const lines = content.split(/\r?\n/);
   const escaped = escapeRegExp(packageName);
   const quotedRe = new RegExp(`['"\`](${escaped}(?:/[^'"\`]*)?)['"\`]`);
-  const workflowRe = new RegExp(`(?:^|[\\s:'"\`/,])(${escaped})(?:$|[\\s:'"\`/,])`);
-  const isWorkflow = /^\.github\/workflows\//i.test(relFile);
+  const unquotedRe = new RegExp(`(?:^|[\\s:'"\`/,])(${escaped})(?:$|[\\s:'"\`/,])`);
+  const allowUnquoted =
+    /^\.github\/workflows\//i.test(relFile) ||
+    /^\.husky\//i.test(relFile) ||
+    /^Dockerfile/i.test(path.posix.basename(relFile));
 
   for (let i = 0; i < lines.length; i++) {
     const lineNum = i + 1;
     if (existingHitLines.has(lineNum)) continue;
     const line = lines[i];
-    const match = line.match(quotedRe) ?? (isWorkflow ? line.match(workflowRe) : null);
+    const match = line.match(quotedRe) ?? (allowUnquoted ? line.match(unquotedRe) : null);
     if (match) {
       hits.push({
         file: relFile,
@@ -179,7 +184,24 @@ async function getPackageBinNames(cwd: string, packageName: string): Promise<str
   return [baseName];
 }
 
-async function scanPackageScripts(cwd: string, packageName: string): Promise<UsageHit[]> {
+const PKG_CONFIG_KEYS = ['jest', 'babel', 'eslintConfig', 'lint-staged', 'husky'] as const;
+
+function containsPackageString(value: unknown, packageName: string): boolean {
+  if (typeof value === 'string') {
+    return value === packageName || value.startsWith(`${packageName}/`) || new RegExp(`(?:^|\\s)${escapeRegExp(packageName)}(?:$|\\s)`).test(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => containsPackageString(item, packageName));
+  }
+  if (value && typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>).some(
+      ([k, v]) => k === packageName || containsPackageString(v, packageName),
+    );
+  }
+  return false;
+}
+
+async function scanPackageJson(cwd: string, packageName: string): Promise<UsageHit[]> {
   const pkgPath = path.resolve(cwd, 'package.json');
   let pkgRaw: string;
   try {
@@ -188,32 +210,45 @@ async function scanPackageScripts(cwd: string, packageName: string): Promise<Usa
     return [];
   }
 
-  let parsed: { scripts?: Record<string, string> };
+  let parsed: Record<string, unknown>;
   try {
-    parsed = JSON.parse(pkgRaw) as { scripts?: Record<string, string> };
+    parsed = JSON.parse(pkgRaw) as Record<string, unknown>;
   } catch {
     return [];
   }
 
-  if (!parsed.scripts) return [];
-
-  const binNames = await getPackageBinNames(cwd, packageName);
-  const candidates = [...new Set([packageName, ...binNames])];
-  const pattern = new RegExp(
-    `(?:^|[\\s&|;(])(?:npx\\s+)?(${candidates.map(escapeRegExp).join('|')})(?:$|[\\s&|;)])`,
-  );
-
   const hits: UsageHit[] = [];
-  for (const [scriptName, scriptCmd] of Object.entries(parsed.scripts)) {
-    if (typeof scriptCmd === 'string' && pattern.test(scriptCmd)) {
+  const scripts = parsed.scripts as Record<string, unknown> | undefined;
+  if (scripts && typeof scripts === 'object') {
+    const binNames = await getPackageBinNames(cwd, packageName);
+    const candidates = [...new Set([packageName, ...binNames])];
+    const pattern = new RegExp(
+      `(?:^|[\\s&|;(])(?:npx\\s+)?(${candidates.map(escapeRegExp).join('|')})(?:$|[\\s&|;)])`,
+    );
+
+    for (const [scriptName, scriptCmd] of Object.entries(scripts)) {
+      if (typeof scriptCmd === 'string' && pattern.test(scriptCmd)) {
+        hits.push({
+          file: 'package.json',
+          line: 1,
+          kind: 'script',
+          specifier: `scripts.${scriptName}`,
+        });
+      }
+    }
+  }
+
+  for (const key of PKG_CONFIG_KEYS) {
+    if (key in parsed && containsPackageString(parsed[key], packageName)) {
       hits.push({
         file: 'package.json',
         line: 1,
-        kind: 'script',
-        specifier: `scripts.${scriptName}`,
+        kind: 'config',
+        specifier: `${key} config`,
       });
     }
   }
+
   return hits;
 }
 
@@ -255,8 +290,8 @@ export async function analyzeUsage(cwd: string, packageName: string): Promise<Us
     }
   }
 
-  const scriptHits = await scanPackageScripts(cwd, packageName);
-  hits.push(...scriptHits);
+  const pkgHits = await scanPackageJson(cwd, packageName);
+  hits.push(...pkgHits);
 
   const isUsedInSource = hits.some((h) => h.kind === 'import' || h.kind === 'require' || h.kind === 'dynamic-import');
   const isUsedInScripts = hits.some((h) => h.kind === 'script');

@@ -16,6 +16,7 @@ Options:
   --json         Output machine-readable JSON
   --offline      Skip npm registry and OSV vulnerability lookups
   --no-color     Disable ANSI colors in terminal output
+  --verbose      Show full Checked / Not checked breakdown
   --cwd <dir>    Project directory to inspect (default: current directory)
   -h, --help     Show this help message
   -v, --version  Show version number
@@ -46,6 +47,7 @@ export async function runCli(argv: string[]): Promise<number> {
         json: { type: 'boolean', default: false },
         offline: { type: 'boolean', default: false },
         'no-color': { type: 'boolean', default: false },
+        verbose: { type: 'boolean', default: false },
         cwd: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
         version: { type: 'boolean', short: 'v', default: false },
@@ -87,7 +89,7 @@ export async function runCli(argv: string[]): Promise<number> {
       console.log(formatJson(report));
     } else {
       const color = values['no-color'] ? false : undefined;
-      console.log(formatTerminal(report, { color }));
+      console.log(formatTerminal(report, { color, verbose: values.verbose }));
     }
 
     return report.graph.found ? 0 : 1;

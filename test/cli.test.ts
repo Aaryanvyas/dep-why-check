@@ -34,6 +34,7 @@ describe('CLI', () => {
         --json         Output machine-readable JSON
         --offline      Skip npm registry and OSV vulnerability lookups
         --no-color     Disable ANSI colors in terminal output
+        --verbose      Show full Checked / Not checked breakdown
         --cwd <dir>    Project directory to inspect (default: current directory)
         -h, --help     Show this help message
         -v, --version  Show version number
@@ -86,7 +87,11 @@ describe('CLI', () => {
     expect(msRendered).toContain('my-ms (alias of ms@');
     expect(msRendered).toContain('express-app (via my-ms)');
     expect(msRendered).toContain('scanned 1 file in src');
-    expect(msRendered).toContain('Checked / Not checked');
+    expect(msRendered).toContain('(--verbose for details)');
+    expect(msRendered).not.toContain('Checked / Not checked');
+
+    const msVerbose = formatTerminal(msReport, { color: false, verbose: true });
+    expect(msVerbose).toContain('Checked / Not checked');
 
     const rimrafReport = await inspectPackage('rimraf', { cwd: fixtureDir, offline: true });
     const rimrafRendered = formatTerminal(rimrafReport, { color: false });

@@ -47,7 +47,7 @@ function formatDate(iso: string | undefined): string {
  */
 export function formatTerminal(
   report: PackageReport,
-  options: { color?: boolean } = {},
+  options: { color?: boolean; verbose?: boolean } = {},
 ): string {
   const useColor =
     options.color ?? (!process.env.NO_COLOR && Boolean(process.stdout.isTTY));
@@ -203,12 +203,22 @@ export function formatTerminal(
   // Checked / Not checked
   if (report.verdict.checked.length > 0 || report.verdict.notChecked.length > 0) {
     lines.push('');
-    lines.push(c.bold('Checked / Not checked'));
-    if (report.verdict.checked.length > 0) {
-      lines.push(`  ${c.green('✓')} Checked: ${report.verdict.checked.join(', ')}`);
-    }
-    if (report.verdict.notChecked.length > 0) {
-      lines.push(`  ${c.dim('–')} Not checked: ${report.verdict.notChecked.join(', ')}`);
+    if (options.verbose) {
+      lines.push(c.bold('Checked / Not checked'));
+      if (report.verdict.checked.length > 0) {
+        lines.push(`  ${c.green('✓')} Checked: ${report.verdict.checked.join(', ')}`);
+      }
+      if (report.verdict.notChecked.length > 0) {
+        lines.push(`  ${c.dim('–')} Not checked: ${report.verdict.notChecked.join(', ')}`);
+      }
+    } else {
+      const regNote = report.registry.skippedReason ? ', registry/OSV' : '';
+      const onlineOk = !report.registry.skippedReason ? ', registry/OSV' : '';
+      lines.push(
+        c.dim(
+          `Checked: lockfile, ${report.usage.scannedFiles} ${fileWord}, scripts, config${onlineOk} · Not checked: dynamic imports, runtime plugins${regNote} (--verbose for details)`,
+        ),
+      );
     }
   }
 

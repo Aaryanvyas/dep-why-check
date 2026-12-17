@@ -128,5 +128,32 @@ describe('usage analyzer', () => {
     expect(workflowCfg.isUsedInConfig).toBe(true);
     expect(workflowCfg.hits[0].file).toBe('.github/workflows/ci.yml');
   });
+
+  it('detects package references in package.json config keys, .husky/*, and Dockerfile', async () => {
+    const dir = await makeTempProject();
+    await mkdir(path.resolve(dir, '.husky'), { recursive: true });
+    await writeFile(
+      path.resolve(dir, 'package.json'),
+      JSON.stringify({
+        name: 'app',
+        jest: { preset: 'ts-jest' },
+        'lint-staged': { '*.ts': ['prettier --write'] },
+      }),
+    );
+    await writeFile(path.resolve(dir, '.husky', 'pre-commit'), 'npx eslint .\n');
+    await writeFile(path.resolve(dir, 'Dockerfile'), 'RUN npm install -g pm2\n');
+
+    const jestUsage = await analyzeUsage(dir, 'ts-jest');
+    expect(jestUsage.isUsedInConfig).toBe(true);
+    expect(jestUsage.hits[0]).toMatchObject({ file: 'package.json', kind: 'config', specifier: 'jest config' });
+
+    const huskyUsage = await analyzeUsage(dir, 'eslint');
+    expect(huskyUsage.isUsedInConfig).toBe(true);
+    expect(huskyUsage.hits[0].file).toBe('.husky/pre-commit');
+
+    const dockerUsage = await analyzeUsage(dir, 'pm2');
+    expect(dockerUsage.isUsedInConfig).toBe(true);
+    expect(dockerUsage.hits[0].file).toBe('Dockerfile');
+  });
 });
 
