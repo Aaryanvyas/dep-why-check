@@ -1,0 +1,109 @@
+import { cp, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HELP_TEXT, runCli } from '../src/cli.js';
+import { formatTerminal } from '../src/formatters/terminal.js';
+import { inspectPackage } from '../src/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const fixtureDir = path.join(__dirname, 'fixtures', 'express-app');
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('CLI', () => {
+  it('matches --help output snapshot', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const code = await runCli(['--help']);
+    expect(code).toBe(0);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(logSpy.mock.calls[0][0]).toBe(HELP_TEXT);
+    expect(logSpy.mock.calls[0][0]).toMatchInlineSnapshot(`
+      "Usage: why <package> [options]
+             npx depcheck-why <package> [options]
+
+      Explain why a package is in your JS project's dependency tree, in plain English.
+
+      Options:
+        --json         Output machine-readable JSON
+        --offline      Skip npm registry and OSV vulnerability lookups
+        --no-color     Disable ANSI colors in terminal output
+        --cwd <dir>    Project directory to inspect (default: current directory)
+        -h, --help     Show this help message
+        -v, --version  Show version number
+
+      Examples:
+        why lodash
+        why debug --offline
+        npx depcheck-why chalk --json"
+    `);
+    logSpy.mockRestore();
+  });
+
+  it('outputs valid JSON with --json --offline on fixture', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const code = await runCli(['ms', '--cwd', fixtureDir, '--offline', '--json']);
+    expect(code).toBe(0);
+
+    const parsed = JSON.parse(logSpy.mock.calls[0][0] as string);
+    expect(parsed.packageName).toBe('ms');
+    expect(parsed.graph.instances.length).toBeGreaterThanOrEqual(2);
+    expect(parsed.registry.skippedReason).toBe('offline mode');
+    logSpy.mockRestore();
+  });
+
+  it('renders "registry check skipped: <reason>" when network fails', async () => {
+    const failingFetch = (async () => {
+      throw new Error('network unreachable');
+    }) as unknown as typeof fetch;
+
+    const report = await inspectPackage('debug', {
+      cwd: fixtureDir,
+      fetchFn: failingFetch,
+    });
+    const rendered = formatTerminal(report, { color: false });
+    expect(rendered).toContain('registry check skipped: network unreachable');
+  });
+
+  it('exits with code 1 when package is not in lockfile', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const code = await runCli(['nonexistent-pkg', '--cwd', fixtureDir, '--offline', '--no-color']);
+    expect(code).toBe(1);
+    expect(logSpy.mock.calls[0][0]).toContain('not in your lockfile');
+    logSpy.mockRestore();
+  });
+
+  it('detects lodash when imported, shows on-disk size, pluralizes file(s), and prints Checked/Not checked', async () => {
+    const msReport = await inspectPackage('ms', { cwd: fixtureDir, offline: true });
+    const msRendered = formatTerminal(msReport, { color: false });
+    expect(msRendered).toContain('total');
+    expect(msRendered).toContain('my-ms (alias of ms@');
+    expect(msRendered).toContain('express-app (via my-ms)');
+    expect(msRendered).toContain('scanned 1 file in src');
+    expect(msRendered).toContain('Checked / Not checked');
+
+    const rimrafReport = await inspectPackage('rimraf', { cwd: fixtureDir, offline: true });
+    const rimrafRendered = formatTerminal(rimrafReport, { color: false });
+    expect(rimrafRendered).toContain('LIKELY SAFE');
+
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'depcheck-why-lodash-'));
+    tempDirs.push(tmpDir);
+    await cp(path.join(fixtureDir, 'package.json'), path.join(tmpDir, 'package.json'));
+    await cp(path.join(fixtureDir, 'package-lock.json'), path.join(tmpDir, 'package-lock.json'));
+    await symlink(path.join(fixtureDir, 'node_modules'), path.join(tmpDir, 'node_modules'), 'junction');
+    await writeFile(path.join(tmpDir, 'index.js'), "const _ = require('lodash');\n");
+
+    const lodashReport = await inspectPackage('lodash', { cwd: tmpDir, offline: true });
+    expect(lodashReport.usage.isUsedInSource).toBe(true);
+    expect(lodashReport.verdict.safeToRemove).toBe('no');
+    expect(lodashReport.size.installedOnDisk).toBe(true);
+    expect(lodashReport.size.bytes).toBeGreaterThan(0);
+  });
+});
+

@@ -1,0 +1,306 @@
+import { describe, expect, it } from 'vitest';
+import { buildVerdict } from '../src/formatters/plain-english.js';
+import type { GraphAnalysis, RegistryInfo, UsageAnalysis, VulnerabilityResult } from '../src/types.js';
+
+const cleanRegistry: RegistryInfo = {
+  latestVersion: '1.0.0',
+  lastPublishDate: '2025-01-01T00:00:00.000Z',
+};
+
+const noVulns: VulnerabilityResult = { vulnerabilities: [] };
+
+const unusedUsage: UsageAnalysis = {
+  isUsedInSource: false,
+  isUsedInScripts: false,
+  isUsedInConfig: false,
+  hits: [],
+  scannedFiles: 10,
+  scannedDirs: ['src'],
+};
+
+function makeGraph(overrides: Partial<GraphAnalysis> = {}): GraphAnalysis {
+  return {
+    packageName: 'example-pkg',
+    rootName: 'app',
+    found: true,
+    instances: [
+      {
+        nodeId: 'node_modules/example-pkg',
+        name: 'example-pkg',
+        version: '1.0.0',
+        isDirect: true,
+        directKind: 'prod',
+        shortestChain: {
+          steps: [
+            { nodeId: '', name: 'app', version: '1.0.0' },
+            { nodeId: 'node_modules/example-pkg', name: 'example-pkg', version: '1.0.0', kind: 'prod' },
+          ],
+          rootKind: 'prod',
+        },
+        dependents: [],
+        blastRadius: {
+          directDependents: [],
+          affectedRootDeps: [],
+          requiredByPeer: [],
+        },
+      },
+    ],
+    blastRadius: {
+      isDirectDependency: true,
+      directKinds: ['prod'],
+      directDependents: [],
+      affectedRootDeps: [],
+      requiredByPeer: [],
+    },
+    ...overrides,
+  };
+}
+
+describe('verdict engine (plain-english)', () => {
+  it('marks unused direct dependency with no dependents as likely safe to remove', () => {
+    const verdict = buildVerdict(makeGraph(), unusedUsage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('yes');
+    expect(verdict.whatWouldBreak).toEqual([]);
+    expect(verdict.headline.toLowerCase()).toContain('likely safe to remove');
+    expect(verdict.checked.length).toBeGreaterThan(0);
+    expect(verdict.notChecked.length).toBeGreaterThan(0);
+  });
+
+  it('marks direct dependency imported in source as unsafe to remove', () => {
+    const usage: UsageAnalysis = {
+      isUsedInSource: true,
+      isUsedInScripts: false,
+      hits: [{ file: 'src/index.ts', line: 3, kind: 'import', specifier: 'example-pkg' }],
+      scannedFiles: 10,
+    };
+    const verdict = buildVerdict(makeGraph(), usage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('no');
+    expect(verdict.whatWouldBreak.some((w) => w.includes('src/index.ts'))).toBe(true);
+  });
+
+  it('marks direct dependency used in package.json scripts as unsafe to remove', () => {
+    const usage: UsageAnalysis = {
+      isUsedInSource: false,
+      isUsedInScripts: true,
+      hits: [{ file: 'package.json', line: 1, kind: 'script', specifier: 'scripts.lint' }],
+      scannedFiles: 10,
+    };
+    const verdict = buildVerdict(makeGraph(), usage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('no');
+    expect(verdict.whatWouldBreak.some((w) => w.includes('scripts.lint'))).toBe(true);
+  });
+
+  it('marks direct dependency required by a peer as unsafe to remove', () => {
+    const graph = makeGraph({
+      packageName: 'react',
+      blastRadius: {
+        isDirectDependency: true,
+        directKinds: ['prod'],
+        directDependents: ['react-widget'],
+        affectedRootDeps: ['react-widget'],
+        requiredByPeer: ['react-widget'],
+      },
+    });
+    const verdict = buildVerdict(graph, unusedUsage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('no');
+    expect(verdict.whatWouldBreak.some((w) => w.includes('react-widget') && w.includes('peer'))).toBe(true);
+  });
+
+  it('marks transitive-only dependency as caution and lists affected parents', () => {
+    const graph = makeGraph({
+      packageName: 'debug',
+      instances: [
+        {
+          nodeId: 'node_modules/debug',
+          name: 'debug',
+          version: '2.6.9',
+          isDirect: false,
+          shortestChain: {
+            steps: [
+              { nodeId: '', name: 'app', version: '1.0.0' },
+              { nodeId: 'node_modules/express', name: 'express', version: '4.18.2', kind: 'prod' },
+              { nodeId: 'node_modules/debug', name: 'debug', version: '2.6.9', kind: 'prod' },
+            ],
+            rootKind: 'prod',
+          },
+          dependents: [
+            { nodeId: 'node_modules/express', name: 'express', version: '4.18.2', kind: 'prod', requiredByPeer: false },
+          ],
+          blastRadius: {
+            directDependents: ['express'],
+            affectedRootDeps: ['express'],
+            requiredByPeer: [],
+          },
+        },
+      ],
+      blastRadius: {
+        isDirectDependency: false,
+        directKinds: [],
+        directDependents: ['express'],
+        affectedRootDeps: ['express'],
+        requiredByPeer: [],
+      },
+    });
+
+    const verdict = buildVerdict(graph, unusedUsage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('caution');
+    expect(verdict.whatWouldBreak.some((w) => w.includes('express'))).toBe(true);
+  });
+
+  it('flags transitive dependency imported in source as a phantom dependency', () => {
+    const graph = makeGraph({
+      packageName: 'debug',
+      blastRadius: {
+        isDirectDependency: false,
+        directKinds: [],
+        directDependents: ['express'],
+        affectedRootDeps: ['express'],
+        requiredByPeer: [],
+      },
+    });
+    const usage: UsageAnalysis = {
+      isUsedInSource: true,
+      isUsedInScripts: false,
+      hits: [{ file: 'src/log.ts', line: 1, kind: 'import', specifier: 'debug' }],
+      scannedFiles: 5,
+    };
+    const verdict = buildVerdict(graph, usage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('no');
+    expect(verdict.explanation.some((line) => line.toLowerCase().includes('phantom'))).toBe(true);
+  });
+
+  it('returns unknown when 0 source files were scanned', () => {
+    const zeroScanned: UsageAnalysis = {
+      isUsedInSource: false,
+      isUsedInScripts: false,
+      hits: [],
+      scannedFiles: 0,
+    };
+    const verdict = buildVerdict(makeGraph(), zeroScanned, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('unknown');
+    expect(verdict.headline.toLowerCase()).toContain('no source files found');
+  });
+
+  it('never marks optional/platform-specific deps as safe to remove from unused-import check alone', () => {
+    const optionalGraph = makeGraph({
+      packageName: 'fsevents',
+      instances: [
+        {
+          nodeId: 'node_modules/fsevents',
+          name: 'fsevents',
+          version: '2.3.3',
+          isDirect: true,
+          directKind: 'optional',
+          optional: true,
+          shortestChain: {
+            steps: [
+              { nodeId: '', name: 'app', version: '1.0.0' },
+              { nodeId: 'node_modules/fsevents', name: 'fsevents', version: '2.3.3', kind: 'optional' },
+            ],
+            rootKind: 'optional',
+          },
+          dependents: [],
+          blastRadius: { directDependents: [], affectedRootDeps: [], requiredByPeer: [] },
+        },
+      ],
+      blastRadius: {
+        isDirectDependency: true,
+        directKinds: ['optional'],
+        directDependents: [],
+        affectedRootDeps: [],
+        requiredByPeer: [],
+      },
+    });
+    const verdict = buildVerdict(optionalGraph, unusedUsage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('caution');
+    expect(verdict.explanation.some((e) => e.toLowerCase().includes('optional'))).toBe(true);
+  });
+
+  it('states dev tools were checked against package.json scripts', () => {
+    const devGraph = makeGraph({
+      packageName: 'rimraf',
+      instances: [
+        {
+          nodeId: 'node_modules/rimraf',
+          name: 'rimraf',
+          version: '6.1.5',
+          isDirect: true,
+          directKind: 'dev',
+          shortestChain: {
+            steps: [
+              { nodeId: '', name: 'app', version: '1.0.0' },
+              { nodeId: 'node_modules/rimraf', name: 'rimraf', version: '6.1.5', kind: 'dev' },
+            ],
+            rootKind: 'dev',
+          },
+          dependents: [],
+          blastRadius: { directDependents: [], affectedRootDeps: [], requiredByPeer: [] },
+        },
+      ],
+      blastRadius: {
+        isDirectDependency: true,
+        directKinds: ['dev'],
+        directDependents: [],
+        affectedRootDeps: [],
+        requiredByPeer: [],
+      },
+    });
+    const verdict = buildVerdict(devGraph, unusedUsage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('yes');
+    expect(verdict.explanation.some((e) => e.includes('package.json scripts'))).toBe(true);
+  });
+
+  it('explains combined transitive + direct alias and includes root in whatWouldBreak', () => {
+    const aliasGraph = makeGraph({
+      packageName: 'ms',
+      instances: [
+        {
+          nodeId: 'node_modules/ms',
+          name: 'ms',
+          version: '2.0.0',
+          isDirect: false,
+          shortestChain: { steps: [], rootKind: 'prod' },
+          dependents: [
+            { nodeId: 'node_modules/debug', name: 'debug', version: '2.6.9', kind: 'prod', requiredByPeer: false },
+          ],
+          blastRadius: { directDependents: ['debug'], affectedRootDeps: ['express'], requiredByPeer: [] },
+        },
+        {
+          nodeId: 'node_modules/my-ms',
+          name: 'ms',
+          alias: 'my-ms',
+          version: '2.1.3',
+          isDirect: false,
+          shortestChain: { steps: [], rootKind: 'prod' },
+          dependents: [],
+          blastRadius: { directDependents: [], affectedRootDeps: [], requiredByPeer: [] },
+        },
+      ],
+      blastRadius: {
+        isDirectDependency: false,
+        directKinds: [],
+        directDependents: ['debug'],
+        affectedRootDeps: ['express'],
+        requiredByPeer: [],
+      },
+    });
+    const verdict = buildVerdict(aliasGraph, unusedUsage, cleanRegistry, noVulns);
+    expect(verdict.explanation.some((e) => e.includes('both transitively') && e.includes('my-ms'))).toBe(true);
+    expect(verdict.whatWouldBreak.some((w) => w.includes('app (via my-ms)'))).toBe(true);
+  });
+
+  it('marks package referenced in config files as unsafe to remove', () => {
+    const configUsage: UsageAnalysis = {
+      isUsedInSource: false,
+      isUsedInScripts: false,
+      isUsedInConfig: true,
+      hits: [{ file: '.eslintrc.json', line: 2, kind: 'config', specifier: 'example-pkg' }],
+      scannedFiles: 3,
+      scannedDirs: ['.', 'src'],
+    };
+    const verdict = buildVerdict(makeGraph(), configUsage, cleanRegistry, noVulns);
+    expect(verdict.safeToRemove).toBe('no');
+    expect(verdict.whatWouldBreak.some((w) => w.includes('Referenced in config'))).toBe(true);
+  });
+});
+

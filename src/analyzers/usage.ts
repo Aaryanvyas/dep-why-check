@@ -1,0 +1,273 @@
+import { readdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { UsageAnalysis, UsageHit } from '../types.js';
+
+const SOURCE_EXTENSIONS = new Set([
+  '.js',
+  '.jsx',
+  '.ts',
+  '.tsx',
+  '.mjs',
+  '.cjs',
+  '.mts',
+  '.cts',
+]);
+
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  'coverage',
+  '.next',
+  '.turbo',
+  '.cache',
+]);
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesPackageSpecifier(specifier: string, packageName: string): boolean {
+  return specifier === packageName || specifier.startsWith(`${packageName}/`);
+}
+
+function isConfigFile(relPath: string): boolean {
+  const base = path.posix.basename(relPath);
+  if (/\.config\.[^.]+$/i.test(base)) return true;
+  if (/^\.babelrc(?:\.[^.]+)?$/i.test(base)) return true;
+  if (/^\.eslintrc(?:\.[^.]+)?$/i.test(base)) return true;
+  if (/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(relPath)) return true;
+  return false;
+}
+
+async function collectFiles(
+  rootDir: string,
+  currentDir: string,
+  sourceFiles: string[],
+  configFiles: string[],
+  scannedDirs: Set<string>,
+): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(currentDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  let hasScannedFileInDir = false;
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name) && entry.name !== '.github') continue;
+      if (entry.name.startsWith('.') && entry.name !== '.github') continue;
+      await collectFiles(
+        rootDir,
+        path.resolve(currentDir, entry.name),
+        sourceFiles,
+        configFiles,
+        scannedDirs,
+      );
+    } else if (entry.isFile()) {
+      const fullPath = path.resolve(currentDir, entry.name);
+      const rel = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+      const ext = path.extname(entry.name);
+      const isSrc = SOURCE_EXTENSIONS.has(ext);
+      const isCfg = isConfigFile(rel);
+
+      if (isSrc) {
+        sourceFiles.push(fullPath);
+        hasScannedFileInDir = true;
+      }
+      if (isCfg) {
+        configFiles.push(fullPath);
+        hasScannedFileInDir = true;
+      }
+    }
+  }
+
+  if (hasScannedFileInDir) {
+    const relDir = path.relative(rootDir, currentDir).replace(/\\/g, '/') || '.';
+    scannedDirs.add(relDir);
+  }
+}
+
+function scanSourceContent(
+  relFile: string,
+  content: string,
+  packageName: string,
+): UsageHit[] {
+  const hits: UsageHit[] = [];
+  const lines = content.split(/\r?\n/);
+
+  const staticImportRe = /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"`]([^'"`]+)['"`]/g;
+  const requireRe = /\brequire(?:\.resolve)?\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/g;
+  const dynamicImportRe = /\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/g;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNum = i + 1;
+
+    for (const match of line.matchAll(staticImportRe)) {
+      if (matchesPackageSpecifier(match[1], packageName)) {
+        hits.push({ file: relFile, line: lineNum, kind: 'import', specifier: match[1] });
+      }
+    }
+    for (const match of line.matchAll(requireRe)) {
+      if (matchesPackageSpecifier(match[1], packageName)) {
+        hits.push({ file: relFile, line: lineNum, kind: 'require', specifier: match[1] });
+      }
+    }
+    for (const match of line.matchAll(dynamicImportRe)) {
+      if (matchesPackageSpecifier(match[1], packageName)) {
+        hits.push({ file: relFile, line: lineNum, kind: 'dynamic-import', specifier: match[1] });
+      }
+    }
+  }
+
+  return hits;
+}
+
+function scanConfigContent(
+  relFile: string,
+  content: string,
+  packageName: string,
+  existingHitLines: Set<number>,
+): UsageHit[] {
+  const hits: UsageHit[] = [];
+  const lines = content.split(/\r?\n/);
+  const escaped = escapeRegExp(packageName);
+  const quotedRe = new RegExp(`['"\`](${escaped}(?:/[^'"\`]*)?)['"\`]`);
+  const workflowRe = new RegExp(`(?:^|[\\s:'"\`/,])(${escaped})(?:$|[\\s:'"\`/,])`);
+  const isWorkflow = /^\.github\/workflows\//i.test(relFile);
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNum = i + 1;
+    if (existingHitLines.has(lineNum)) continue;
+    const line = lines[i];
+    const match = line.match(quotedRe) ?? (isWorkflow ? line.match(workflowRe) : null);
+    if (match) {
+      hits.push({
+        file: relFile,
+        line: lineNum,
+        kind: 'config',
+        specifier: match[1],
+      });
+    }
+  }
+
+  return hits;
+}
+
+async function getPackageBinNames(cwd: string, packageName: string): Promise<string[]> {
+  const segments = ['node_modules', ...packageName.split('/')];
+  const pkgJsonPath = path.resolve(cwd, ...segments, 'package.json');
+  try {
+    const raw = JSON.parse(await readFile(pkgJsonPath, 'utf8')) as {
+      bin?: string | Record<string, string>;
+    };
+    if (typeof raw.bin === 'string') {
+      const fallback = packageName.includes('/') ? packageName.split('/').pop()! : packageName;
+      return [fallback];
+    }
+    if (raw.bin && typeof raw.bin === 'object') {
+      return Object.keys(raw.bin);
+    }
+  } catch {
+    // Fall back to package base name
+  }
+  const baseName = packageName.includes('/') ? packageName.split('/').pop()! : packageName;
+  return [baseName];
+}
+
+async function scanPackageScripts(cwd: string, packageName: string): Promise<UsageHit[]> {
+  const pkgPath = path.resolve(cwd, 'package.json');
+  let pkgRaw: string;
+  try {
+    pkgRaw = await readFile(pkgPath, 'utf8');
+  } catch {
+    return [];
+  }
+
+  let parsed: { scripts?: Record<string, string> };
+  try {
+    parsed = JSON.parse(pkgRaw) as { scripts?: Record<string, string> };
+  } catch {
+    return [];
+  }
+
+  if (!parsed.scripts) return [];
+
+  const binNames = await getPackageBinNames(cwd, packageName);
+  const candidates = [...new Set([packageName, ...binNames])];
+  const pattern = new RegExp(
+    `(?:^|[\\s&|;(])(?:npx\\s+)?(${candidates.map(escapeRegExp).join('|')})(?:$|[\\s&|;)])`,
+  );
+
+  const hits: UsageHit[] = [];
+  for (const [scriptName, scriptCmd] of Object.entries(parsed.scripts)) {
+    if (typeof scriptCmd === 'string' && pattern.test(scriptCmd)) {
+      hits.push({
+        file: 'package.json',
+        line: 1,
+        kind: 'script',
+        specifier: `scripts.${scriptName}`,
+      });
+    }
+  }
+  return hits;
+}
+
+/**
+ * Scan project source files, config files, and `package.json` scripts for references to `packageName`.
+ */
+export async function analyzeUsage(cwd: string, packageName: string): Promise<UsageAnalysis> {
+  const sourceFiles: string[] = [];
+  const configFiles: string[] = [];
+  const scannedDirsSet = new Set<string>();
+
+  await collectFiles(cwd, cwd, sourceFiles, configFiles, scannedDirsSet);
+
+  const hits: UsageHit[] = [];
+  const hitLinesByFile = new Map<string, Set<number>>();
+
+  for (const file of sourceFiles) {
+    try {
+      const content = await readFile(file, 'utf8');
+      const rel = path.relative(cwd, file).replace(/\\/g, '/');
+      const fileHits = scanSourceContent(rel, content, packageName);
+      hits.push(...fileHits);
+      if (fileHits.length > 0) {
+        hitLinesByFile.set(rel, new Set(fileHits.map((h) => h.line)));
+      }
+    } catch {
+      // Ignore unreadable files
+    }
+  }
+
+  for (const file of configFiles) {
+    try {
+      const content = await readFile(file, 'utf8');
+      const rel = path.relative(cwd, file).replace(/\\/g, '/');
+      const existing = hitLinesByFile.get(rel) ?? new Set<number>();
+      hits.push(...scanConfigContent(rel, content, packageName, existing));
+    } catch {
+      // Ignore unreadable files
+    }
+  }
+
+  const scriptHits = await scanPackageScripts(cwd, packageName);
+  hits.push(...scriptHits);
+
+  const isUsedInSource = hits.some((h) => h.kind === 'import' || h.kind === 'require' || h.kind === 'dynamic-import');
+  const isUsedInScripts = hits.some((h) => h.kind === 'script');
+  const isUsedInConfig = hits.some((h) => h.kind === 'config');
+
+  return {
+    isUsedInSource,
+    isUsedInScripts,
+    isUsedInConfig,
+    hits,
+    scannedFiles: sourceFiles.length,
+    scannedDirs: [...scannedDirsSet].sort(),
+  };
+}

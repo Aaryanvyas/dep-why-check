@@ -1,0 +1,236 @@
+import type {
+  GraphAnalysis,
+  RegistryInfo,
+  UsageAnalysis,
+  Verdict,
+  VulnerabilityResult,
+} from '../types.js';
+
+/**
+ * Synthesize graph, usage, registry, and vulnerability data into a plain-English
+ * verdict explaining why the package is present and whether it is likely safe to remove.
+ */
+export function buildVerdict(
+  graph: GraphAnalysis,
+  usage: UsageAnalysis,
+  registry: RegistryInfo,
+  vulnerabilities: VulnerabilityResult,
+): Verdict {
+  const { packageName, rootName, instances, blastRadius } = graph;
+  const explanation: string[] = [];
+  const whatWouldBreak: string[] = [];
+
+  const checked: string[] = [
+    'package-lock.json dependency tree',
+    usage.scannedFiles > 0
+      ? `source files (${usage.scannedFiles} ${usage.scannedFiles === 1 ? 'file' : 'files'})`
+      : 'source files (0 found)',
+    'package.json scripts',
+    'config files (*.config.*, .babelrc, .eslintrc*, .github/workflows/*)',
+  ];
+  const notChecked: string[] = [
+    'dynamic require(variable) / string-constructed imports',
+    'runtime or build-plugin resolution',
+  ];
+
+  if (!registry.skippedReason) {
+    checked.push('npm registry metadata');
+  } else {
+    notChecked.push(`npm registry (${registry.skippedReason})`);
+  }
+
+  if (!vulnerabilities.skippedReason) {
+    checked.push('OSV vulnerability database');
+  } else {
+    notChecked.push(`OSV vulnerabilities (${vulnerabilities.skippedReason})`);
+  }
+
+  if (!graph.found || instances.length === 0) {
+    return {
+      safeToRemove: 'yes',
+      headline: `${packageName} is not in your lockfile.`,
+      explanation: [`No installed instances of ${packageName} were found in package-lock.json.`],
+      whatWouldBreak: [],
+      checked: ['package-lock.json dependency tree'],
+      notChecked: [],
+    };
+  }
+
+  const isOptional =
+    blastRadius.directKinds.includes('optional') ||
+    instances.some((i) => i.optional || i.shortestChain.rootKind === 'optional');
+  const isDev =
+    !blastRadius.directKinds.includes('prod') &&
+    (blastRadius.directKinds.includes('dev') ||
+      instances.every((i) => i.shortestChain.rootKind === 'dev'));
+
+  const aliasedInstances = instances.filter((i) => i.alias && i.alias !== packageName);
+
+  // 1. Explain why it is in the tree
+  if (blastRadius.isDirectDependency) {
+    const kindsLabel = blastRadius.directKinds.join(', ');
+    explanation.push(
+      `${packageName} is a direct dependency (${kindsLabel}) in your project's package.json.`,
+    );
+  } else {
+    const parents =
+      blastRadius.affectedRootDeps.length > 0
+        ? blastRadius.affectedRootDeps.join(', ')
+        : blastRadius.directDependents.join(', ');
+
+    if (parents && aliasedInstances.length > 0) {
+      const aliases = aliasedInstances
+        .map((i) => `${i.alias} (alias of ${i.name}@${i.version})`)
+        .join(', ');
+      explanation.push(
+        `${packageName} is installed both transitively (pulled in by ${parents}) and as a direct npm alias (${aliases}), which you can remove independently in package.json.`,
+      );
+    } else if (parents) {
+      explanation.push(
+        `${packageName} is a transitive dependency pulled in by ${parents}.`,
+      );
+    } else if (aliasedInstances.length > 0) {
+      const aliases = aliasedInstances
+        .map((i) => `${i.alias} (alias of ${i.name}@${i.version})`)
+        .join(', ');
+      explanation.push(
+        `${packageName} is installed via direct npm alias: ${aliases}.`,
+      );
+    } else {
+      explanation.push(`${packageName} is a transitive dependency.`);
+    }
+  }
+
+  if (instances.length > 1) {
+    const versions = [...new Set(instances.map((i) => i.version))].join(', ');
+    explanation.push(
+      `Multiple versions are installed (${versions}) due to conflicting version ranges.`,
+    );
+  }
+
+  if (isOptional) {
+    explanation.push(
+      'Optional/platform-specific dependency — may be required at runtime on supported platforms even if not directly imported.',
+    );
+  }
+
+  if (isDev) {
+    explanation.push(
+      usage.isUsedInScripts
+        ? 'Checked against package.json scripts: matching script reference(s) found.'
+        : 'Checked against package.json scripts: no matching script references found.',
+    );
+  }
+
+  if (usage.scannedFiles === 0) {
+    explanation.push('No source files found to scan for imports.');
+  }
+
+  // 2. Source, script, & config usage
+  if (usage.isUsedInSource) {
+    const sourceHits = usage.hits.filter(
+      (h) => h.kind === 'import' || h.kind === 'require' || h.kind === 'dynamic-import',
+    );
+    const sample = sourceHits
+      .slice(0, 3)
+      .map((h) => `${h.file}:${h.line}`)
+      .join(', ');
+    whatWouldBreak.push(
+      `Source code imports ${packageName} (${sourceHits.length} reference${sourceHits.length === 1 ? '' : 's'}, e.g. ${sample}).`,
+    );
+    if (!blastRadius.isDirectDependency) {
+      explanation.push(
+        `Warning: ${packageName} is a phantom dependency—your source code imports it directly even though it is not listed in package.json.`,
+      );
+    }
+  }
+
+  if (usage.isUsedInScripts) {
+    const scriptHits = usage.hits
+      .filter((h) => h.kind === 'script')
+      .map((h) => h.specifier)
+      .join(', ');
+    whatWouldBreak.push(`package.json scripts reference it (${scriptHits}).`);
+  }
+
+  if (usage.isUsedInConfig) {
+    const configHits = usage.hits.filter((h) => h.kind === 'config');
+    const sample = configHits
+      .slice(0, 3)
+      .map((h) => `${h.file}:${h.line}`)
+      .join(', ');
+    whatWouldBreak.push(`Referenced in config (${sample}).`);
+  }
+
+  // 3. Peer, transitive, & alias dependents
+  if (blastRadius.requiredByPeer.length > 0) {
+    whatWouldBreak.push(
+      `Required as a peer dependency by: ${blastRadius.requiredByPeer.join(', ')}.`,
+    );
+  }
+
+  const nonPeerDependents = blastRadius.directDependents.filter(
+    (d) => !blastRadius.requiredByPeer.includes(d),
+  );
+  if (nonPeerDependents.length > 0) {
+    whatWouldBreak.push(
+      `Directly depended on by: ${nonPeerDependents.join(', ')}.`,
+    );
+  }
+
+  if (aliasedInstances.length > 0) {
+    const aliasRoots = aliasedInstances.map((i) => `${rootName} (via ${i.alias})`).join(', ');
+    whatWouldBreak.push(
+      `Root alias in package.json: ${aliasRoots} (removable independently of transitive dependents).`,
+    );
+  }
+
+  // 4. Maintenance / security notes
+  if (registry.deprecated) {
+    explanation.push(`Deprecated on npm: "${registry.deprecated}".`);
+  }
+  if (vulnerabilities.vulnerabilities.length > 0) {
+    explanation.push(
+      `${vulnerabilities.vulnerabilities.length} known OSV vulnerabilit${vulnerabilities.vulnerabilities.length === 1 ? 'y' : 'ies'} found for the installed version.`,
+    );
+  }
+
+  // 5. Determine overall verdict
+  let safeToRemove: Verdict['safeToRemove'];
+  let headline: string;
+
+  if (
+    usage.isUsedInSource ||
+    usage.isUsedInScripts ||
+    usage.isUsedInConfig ||
+    blastRadius.requiredByPeer.length > 0
+  ) {
+    safeToRemove = 'no';
+    headline = `Do not remove ${packageName} — your project or its peer dependents rely on it.`;
+  } else if (isOptional) {
+    safeToRemove = 'caution';
+    headline = `${packageName} is an optional/platform-specific dependency — verify platform requirements before removing.`;
+  } else if (usage.scannedFiles === 0 && blastRadius.isDirectDependency && nonPeerDependents.length === 0) {
+    safeToRemove = 'unknown';
+    headline = `Cannot verify if ${packageName} is likely safe to remove — no source files found to scan.`;
+  } else if (blastRadius.isDirectDependency && nonPeerDependents.length === 0) {
+    safeToRemove = 'yes';
+    headline = `${packageName} appears unused and is likely safe to remove.`;
+  } else if (!blastRadius.isDirectDependency) {
+    safeToRemove = 'caution';
+    const rootList = blastRadius.affectedRootDeps.join(', ') || 'parent packages';
+    headline = `${packageName} is a transitive dependency; remove or update ${rootList} instead.`;
+  } else {
+    safeToRemove = 'caution';
+    headline = `${packageName} is unused in source, but other installed packages depend on it.`;
+  }
+
+  return {
+    safeToRemove,
+    headline,
+    explanation,
+    whatWouldBreak,
+    checked,
+    notChecked,
+  };
+}

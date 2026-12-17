@@ -1,0 +1,218 @@
+import { formatBytes } from '../analyzers/size.js';
+import type { DependencyChain, PackageReport } from '../types.js';
+
+interface Colors {
+  bold: (s: string) => string;
+  dim: (s: string) => string;
+  cyan: (s: string) => string;
+  green: (s: string) => string;
+  yellow: (s: string) => string;
+  red: (s: string) => string;
+  magenta: (s: string) => string;
+}
+
+function makeColors(enabled: boolean): Colors {
+  const wrap = (code: string) => (s: string) => (enabled ? `\x1b[${code}m${s}\x1b[0m` : s);
+  return {
+    bold: wrap('1'),
+    dim: wrap('2'),
+    cyan: wrap('36'),
+    green: wrap('32'),
+    yellow: wrap('33'),
+    red: wrap('31'),
+    magenta: wrap('35'),
+  };
+}
+
+function formatChain(chain: DependencyChain, c: Colors): string {
+  if (chain.steps.length === 0) return c.dim('(unknown chain)');
+  return chain.steps
+    .map((step, idx) => {
+      const label = step.alias
+        ? `${step.alias} (alias of ${step.name}@${step.version})`
+        : `${step.name}@${step.version}`;
+      const tag = step.kind && idx > 0 ? c.dim(` [${step.kind}]`) : '';
+      return `${idx === 0 ? c.bold(label) : label}${tag}`;
+    })
+    .join(c.dim(' -> '));
+}
+
+function formatDate(iso: string | undefined): string {
+  if (!iso) return 'unknown';
+  return iso.slice(0, 10);
+}
+
+/**
+ * Render a colorized, screenshot-friendly terminal report for `why <pkg>`.
+ */
+export function formatTerminal(
+  report: PackageReport,
+  options: { color?: boolean } = {},
+): string {
+  const useColor =
+    options.color ?? (!process.env.NO_COLOR && Boolean(process.stdout.isTTY));
+  const c = makeColors(useColor);
+  const lines: string[] = [];
+
+  const versions = [...new Set(report.graph.instances.map((i) => i.version))];
+  const versionLabel = versions.length > 0 ? versions.join(', ') : 'not installed';
+
+  // Header
+  lines.push('');
+  if (!report.graph.found) {
+    lines.push(c.bold(c.cyan(`why ${report.packageName}`)));
+    lines.push(c.dim('─'.repeat(56)));
+    lines.push(`${c.yellow('!')} ${report.verdict.headline}`);
+    lines.push('');
+    return lines.join('\n');
+  }
+
+  const totalSizeLabel =
+    report.size.byInstance.length > 1 && report.size.installedOnDisk
+      ? `${report.size.formatted} total`
+      : report.size.formatted;
+
+  lines.push(
+    `${c.bold(c.cyan(`why ${report.packageName}`))}  ${c.dim(`v${versionLabel}`)}  ${c.dim('·')}  ${c.bold(totalSizeLabel)}`,
+  );
+  lines.push(c.dim('─'.repeat(56)));
+
+  // Verdict badge
+  const badge =
+    report.verdict.safeToRemove === 'yes'
+      ? c.green('LIKELY SAFE')
+      : report.verdict.safeToRemove === 'no'
+        ? c.red('DO NOT REMOVE')
+        : report.verdict.safeToRemove === 'unknown'
+          ? c.yellow('UNKNOWN')
+          : c.yellow('CAUTION');
+
+  lines.push(`${c.bold('Verdict:')} ${badge} — ${report.verdict.headline}`);
+  for (const note of report.verdict.explanation) {
+    lines.push(`  ${c.dim('•')} ${note}`);
+  }
+
+  // Dependency chains
+  lines.push('');
+  lines.push(c.bold('Dependency Chain'));
+  const sizeByNode = new Map(report.size.byInstance.map((s) => [s.nodeId, s]));
+  for (const inst of report.graph.instances) {
+    const instSize = sizeByNode.get(inst.nodeId);
+    const sizeText = instSize
+      ? instSize.exists
+        ? formatBytes(instSize.bytes)
+        : 'not on disk'
+      : undefined;
+    const prefix =
+      report.graph.instances.length > 1
+        ? `${c.dim(`(${inst.nodeId}${sizeText ? ` · ${sizeText}` : ''})`)} `
+        : '';
+    lines.push(`  ${prefix}${formatChain(inst.shortestChain, c)}`);
+    const isAliasedRoot = Boolean(inst.alias && inst.alias !== report.packageName);
+    if (inst.dependents.length > 0 || isAliasedRoot) {
+      const uniqueDeps = new Map<string, boolean>();
+      if (isAliasedRoot) {
+        uniqueDeps.set(`${report.graph.rootName} (via ${inst.alias})`, false);
+      }
+      for (const d of inst.dependents) {
+        uniqueDeps.set(d.name, (uniqueDeps.get(d.name) ?? false) || d.requiredByPeer);
+      }
+      const depList = [...uniqueDeps.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, isPeer]) => (isPeer ? `${name} ${c.magenta('(peer)')}` : name))
+        .join(', ');
+      lines.push(`  ${c.dim('Required by:')} ${depList}`);
+    }
+  }
+
+  // Source usage
+  lines.push('');
+  lines.push(c.bold('Source Usage'));
+  const fileWord = report.usage.scannedFiles === 1 ? 'file' : 'files';
+  const dirsText =
+    report.usage.scannedDirs.length > 0
+      ? ` in ${report.usage.scannedDirs.join(', ')}`
+      : '';
+  if (report.usage.hits.length === 0) {
+    if (report.usage.scannedFiles === 0) {
+      lines.push(`  ${c.yellow('!')} No source files found to scan`);
+    } else {
+      lines.push(
+        `  ${c.green('✓')} Not imported in source code, scripts, or config ${c.dim(`(scanned ${report.usage.scannedFiles} ${fileWord}${dirsText})`)}`,
+      );
+    }
+  } else {
+    const shown = report.usage.hits.slice(0, 5);
+    for (const hit of shown) {
+      const detail =
+        hit.kind === 'config'
+          ? `referenced in config: ${hit.specifier}`
+          : `${hit.kind}: ${hit.specifier}`;
+      lines.push(`  ${c.cyan('→')} ${hit.file}:${hit.line} ${c.dim(`(${detail})`)}`);
+    }
+    if (report.usage.hits.length > shown.length) {
+      lines.push(`  ${c.dim(`...and ${report.usage.hits.length - shown.length} more reference(s)`)}`);
+    }
+  }
+
+  // Maintenance & Vulnerabilities
+  lines.push('');
+  lines.push(c.bold('Maintenance & Security'));
+  if (report.registry.skippedReason) {
+    lines.push(`  ${c.dim(`registry check skipped: ${report.registry.skippedReason}`)}`);
+  } else {
+    const latest = report.registry.latestVersion ?? 'unknown';
+    const published = formatDate(report.registry.lastPublishDate);
+    const depNote = report.registry.deprecated ? c.red(` [DEPRECATED: ${report.registry.deprecated}]`) : '';
+    lines.push(`  Last publish: ${published}  ${c.dim('·')}  Latest: ${latest}${depNote}`);
+  }
+
+  if (report.vulnerabilities.skippedReason) {
+    if (report.vulnerabilities.skippedReason !== report.registry.skippedReason) {
+      lines.push(`  ${c.dim(`vulnerability check skipped: ${report.vulnerabilities.skippedReason}`)}`);
+    }
+  } else if (report.vulnerabilities.vulnerabilities.length === 0) {
+    lines.push(`  ${c.green('✓')} No known OSV vulnerabilities`);
+  } else {
+    for (const vuln of report.vulnerabilities.vulnerabilities.slice(0, 5)) {
+      const sev = vuln.severity ? `[${vuln.severity}] ` : '';
+      lines.push(`  ${c.red('✗')} ${c.bold(vuln.id)} ${c.red(sev)}${vuln.summary ?? ''}`);
+    }
+  }
+
+  // What would break
+  if (report.verdict.whatWouldBreak.length > 0) {
+    lines.push('');
+    lines.push(c.bold('What Would Break'));
+    for (const item of report.verdict.whatWouldBreak) {
+      lines.push(`  ${c.yellow('!')} ${item}`);
+    }
+  }
+
+  // Suggested alternative
+  if (report.alternative) {
+    lines.push('');
+    lines.push(c.bold('Suggested Alternative'));
+    const nodeNote = report.alternative.minNodeVersion
+      ? c.dim(` (Node ${report.alternative.minNodeVersion}+)`)
+      : '';
+    lines.push(`  ${c.green('★')} ${c.bold(report.alternative.alternative)}${nodeNote}`);
+    lines.push(`    ${c.dim(report.alternative.note)}`);
+  }
+
+  // Checked / Not checked
+  if (report.verdict.checked.length > 0 || report.verdict.notChecked.length > 0) {
+    lines.push('');
+    lines.push(c.bold('Checked / Not checked'));
+    if (report.verdict.checked.length > 0) {
+      lines.push(`  ${c.green('✓')} Checked: ${report.verdict.checked.join(', ')}`);
+    }
+    if (report.verdict.notChecked.length > 0) {
+      lines.push(`  ${c.dim('–')} Not checked: ${report.verdict.notChecked.join(', ')}`);
+    }
+  }
+
+  lines.push('');
+  return lines.join('\n');
+}
+

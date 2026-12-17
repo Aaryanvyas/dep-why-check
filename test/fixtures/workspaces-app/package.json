@@ -1,0 +1,12 @@
+{
+  "name": "workspaces-app",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "dependencies": {
+    "picocolors": "^1.1.0"
+  }
+}
+

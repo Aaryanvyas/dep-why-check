@@ -1,0 +1,90 @@
+import { getAlternativeSuggestion } from './analyzers/alternatives.js';
+import { analyzeGraph } from './analyzers/graph.js';
+import { fetchRegistryInfo, fetchVulnerabilities, type FetchLike } from './analyzers/registry.js';
+import { analyzeSize } from './analyzers/size.js';
+import { analyzeUsage } from './analyzers/usage.js';
+import { buildVerdict } from './formatters/plain-english.js';
+import { loadLockfile } from './lockfile/index.js';
+import type { PackageReport } from './types.js';
+
+export interface InspectOptions {
+  cwd?: string;
+  offline?: boolean;
+  fetchFn?: FetchLike;
+}
+
+/**
+ * Run full dependency analysis for `packageName` in `options.cwd` (defaults to `process.cwd()`).
+ */
+export async function inspectPackage(
+  packageName: string,
+  options: InspectOptions = {},
+): Promise<PackageReport> {
+  const cwd = options.cwd ?? process.cwd();
+  const graph = await loadLockfile(cwd);
+  const graphAnalysis = analyzeGraph(graph, packageName);
+
+  if (!graphAnalysis.found) {
+    const emptyUsage = {
+      isUsedInSource: false,
+      isUsedInScripts: false,
+      isUsedInConfig: false,
+      hits: [],
+      scannedFiles: 0,
+      scannedDirs: [],
+    };
+    const emptySize = { bytes: 0, formatted: 'not on disk', installedOnDisk: false, byInstance: [] };
+    const skipped = options.offline ? { skippedReason: 'offline mode' } : {};
+    const emptyVulns = { vulnerabilities: [], ...(options.offline ? { skippedReason: 'offline mode' } : {}) };
+    return {
+      packageName,
+      graph: graphAnalysis,
+      size: emptySize,
+      usage: emptyUsage,
+      registry: skipped,
+      vulnerabilities: emptyVulns,
+      verdict: buildVerdict(graphAnalysis, emptyUsage, skipped, emptyVulns),
+    };
+  }
+
+  const primaryVersion = graphAnalysis.instances[0].version;
+
+  const [size, usage, registry, vulnerabilities] = await Promise.all([
+    analyzeSize(cwd, graphAnalysis.instances),
+    analyzeUsage(cwd, packageName),
+    fetchRegistryInfo(packageName, primaryVersion, {
+      offline: options.offline,
+      fetchFn: options.fetchFn,
+    }),
+    fetchVulnerabilities(packageName, primaryVersion, {
+      offline: options.offline,
+      fetchFn: options.fetchFn,
+    }),
+  ]);
+
+  const alternative = getAlternativeSuggestion(packageName);
+  const verdict = buildVerdict(graphAnalysis, usage, registry, vulnerabilities);
+
+  return {
+    packageName,
+    graph: graphAnalysis,
+    size,
+    usage,
+    registry,
+    vulnerabilities,
+    alternative,
+    verdict,
+  };
+}
+
+export * from './types.js';
+export { loadLockfile } from './lockfile/index.js';
+export { analyzeGraph } from './analyzers/graph.js';
+export { analyzeSize } from './analyzers/size.js';
+export { analyzeUsage } from './analyzers/usage.js';
+export { getAlternativeSuggestion } from './analyzers/alternatives.js';
+export { fetchRegistryInfo, fetchVulnerabilities } from './analyzers/registry.js';
+export { buildVerdict } from './formatters/plain-english.js';
+export { formatTerminal } from './formatters/terminal.js';
+export { formatJson } from './formatters/json.js';
+

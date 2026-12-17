@@ -1,0 +1,110 @@
+#!/usr/bin/env node
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { formatJson } from './formatters/json.js';
+import { formatTerminal } from './formatters/terminal.js';
+import { inspectPackage } from './index.js';
+
+export const HELP_TEXT = `Usage: why <package> [options]
+       npx depcheck-why <package> [options]
+
+Explain why a package is in your JS project's dependency tree, in plain English.
+
+Options:
+  --json         Output machine-readable JSON
+  --offline      Skip npm registry and OSV vulnerability lookups
+  --no-color     Disable ANSI colors in terminal output
+  --cwd <dir>    Project directory to inspect (default: current directory)
+  -h, --help     Show this help message
+  -v, --version  Show version number
+
+Examples:
+  why lodash
+  why debug --offline
+  npx depcheck-why chalk --json`;
+
+async function getVersion(): Promise<string> {
+  try {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(__dirname, '..', 'package.json');
+    const pkg = JSON.parse(await readFile(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version ?? '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        json: { type: 'boolean', default: false },
+        offline: { type: 'boolean', default: false },
+        'no-color': { type: 'boolean', default: false },
+        cwd: { type: 'string' },
+        help: { type: 'boolean', short: 'h', default: false },
+        version: { type: 'boolean', short: 'v', default: false },
+      },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Error: ${msg}\n`);
+    console.error(HELP_TEXT);
+    return 1;
+  }
+
+  const { values, positionals } = parsed;
+
+  if (values.help) {
+    console.log(HELP_TEXT);
+    return 0;
+  }
+
+  if (values.version) {
+    console.log(await getVersion());
+    return 0;
+  }
+
+  const packageName = positionals[0];
+  if (!packageName) {
+    console.error('Error: Please provide a package name.\n');
+    console.error(HELP_TEXT);
+    return 1;
+  }
+
+  try {
+    const report = await inspectPackage(packageName, {
+      cwd: values.cwd,
+      offline: values.offline,
+    });
+
+    if (values.json) {
+      console.log(formatJson(report));
+    } else {
+      const color = values['no-color'] ? false : undefined;
+      console.log(formatTerminal(report, { color }));
+    }
+
+    return report.graph.found ? 0 : 1;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`Error: ${msg}`);
+    return 1;
+  }
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  runCli(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}
+

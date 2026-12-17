@@ -1,0 +1,232 @@
+import type {
+  ChainStep,
+  DependencyChain,
+  DependencyKind,
+  DependentInfo,
+  GraphAnalysis,
+  InstalledInstance,
+  InstanceBlastRadius,
+  LockfileGraph,
+  LockfileNode,
+} from '../types.js';
+
+interface ReverseEdge {
+  parentId: string;
+  kind: DependencyKind;
+}
+
+/**
+ * Build a reverse-adjacency map: targetNodeId -> list of parent edges.
+ */
+function buildReverseIndex(graph: LockfileGraph): Map<string, ReverseEdge[]> {
+  const reverse = new Map<string, ReverseEdge[]>();
+  for (const node of graph.nodes.values()) {
+    for (const edge of node.edges) {
+      const list = reverse.get(edge.targetId) ?? [];
+      list.push({ parentId: node.id, kind: edge.kind });
+      reverse.set(edge.targetId, list);
+    }
+  }
+  return reverse;
+}
+
+/**
+ * Find the shortest path from root ("") to `targetId` using BFS.
+ * Outgoing edges are sorted alphabetically for deterministic tie-breaking.
+ */
+function findShortestChain(graph: LockfileGraph, targetId: string): DependencyChain {
+  const rootNode = graph.nodes.get('');
+  const targetNode = graph.nodes.get(targetId);
+
+  if (!rootNode || !targetNode) {
+    return { steps: [], rootKind: 'prod' };
+  }
+
+  const queue: string[] = [''];
+  const visited = new Set<string>(['']);
+  const parentMap = new Map<string, { parentId: string; kind: DependencyKind }>();
+
+  let found = false;
+  while (queue.length > 0) {
+    const currentId = queue.shift()!;
+    if (currentId === targetId) {
+      found = true;
+      break;
+    }
+
+    const currentNode = graph.nodes.get(currentId);
+    if (!currentNode) continue;
+
+    const sortedEdges = [...currentNode.edges].sort(
+      (a, b) => a.name.localeCompare(b.name) || a.targetId.localeCompare(b.targetId),
+    );
+
+    for (const edge of sortedEdges) {
+      if (!visited.has(edge.targetId)) {
+        visited.add(edge.targetId);
+        parentMap.set(edge.targetId, { parentId: currentId, kind: edge.kind });
+        queue.push(edge.targetId);
+      }
+    }
+  }
+
+  if (!found) {
+    return {
+      steps: [
+        {
+          nodeId: targetNode.id,
+          name: targetNode.name,
+          alias: targetNode.alias,
+          version: targetNode.version,
+        },
+      ],
+      rootKind: targetNode.dev ? 'dev' : targetNode.optional ? 'optional' : targetNode.peer ? 'peer' : 'prod',
+    };
+  }
+
+  const steps: ChainStep[] = [];
+  let cursor: string | undefined = targetId;
+  while (cursor !== undefined) {
+    const node = graph.nodes.get(cursor)!;
+    const link = parentMap.get(cursor);
+    steps.push({
+      nodeId: node.id,
+      name: node.name,
+      alias: node.alias,
+      version: node.version,
+      kind: link?.kind,
+    });
+    cursor = link?.parentId;
+  }
+
+  steps.reverse();
+  const rootKind = steps[1]?.kind ?? 'prod';
+  return { steps, rootKind };
+}
+
+/**
+ * Compute blast radius isolated to a single installed instance (`nodeId`).
+ */
+function computeInstanceBlastRadius(
+  nodeId: string,
+  dependents: DependentInfo[],
+  rootNode: LockfileNode | undefined,
+  reverse: Map<string, ReverseEdge[]>,
+): InstanceBlastRadius {
+  const directDependents = [...new Set(dependents.map((d) => d.name))].sort();
+  const requiredByPeer = [...new Set(dependents.filter((d) => d.requiredByPeer).map((d) => d.name))].sort();
+
+  const ancestors = new Set<string>([nodeId]);
+  const revQueue = [nodeId];
+  while (revQueue.length > 0) {
+    const curr = revQueue.shift()!;
+    const parents = reverse.get(curr) ?? [];
+    for (const p of parents) {
+      if (p.parentId !== '' && !ancestors.has(p.parentId)) {
+        ancestors.add(p.parentId);
+        revQueue.push(p.parentId);
+      }
+    }
+  }
+
+  const affectedRootDeps: string[] = [];
+  if (rootNode) {
+    for (const edge of rootNode.edges) {
+      if (edge.targetId !== nodeId && ancestors.has(edge.targetId)) {
+        affectedRootDeps.push(edge.name);
+      }
+    }
+  }
+
+  return {
+    directDependents,
+    affectedRootDeps: [...new Set(affectedRootDeps)].sort(),
+    requiredByPeer,
+  };
+}
+
+/**
+ * Analyze why `packageName` is in `graph`: its installed instances, shortest chains
+ * back to the root app, direct dependents, and per-instance + aggregated blast radius.
+ */
+export function analyzeGraph(graph: LockfileGraph, packageName: string): GraphAnalysis {
+  const instanceIds = graph.byName.get(packageName) ?? [];
+  const reverse = buildReverseIndex(graph);
+  const rootNode = graph.nodes.get('');
+
+  const rootDirectEdges = new Map<string, DependencyKind>();
+  if (rootNode) {
+    for (const edge of rootNode.edges) {
+      rootDirectEdges.set(edge.targetId, edge.kind);
+    }
+  }
+
+  const directKindsSet = new Set<DependencyKind>();
+  const allDirectDependents = new Set<string>();
+  const allAffectedRootDeps = new Set<string>();
+  const allRequiredByPeer = new Set<string>();
+  const instances: InstalledInstance[] = [];
+
+  for (const nodeId of instanceIds) {
+    const node = graph.nodes.get(nodeId);
+    if (!node) continue;
+
+    const rawDirectKind = rootDirectEdges.get(nodeId);
+    // An aliased package (e.g. "my-ms": "npm:ms@2.1.3") is a direct dep as "my-ms", not as "ms"
+    const isDirect = rawDirectKind !== undefined && (node.alias === undefined || node.alias === packageName);
+    const directKind = isDirect ? rawDirectKind : undefined;
+    if (directKind) {
+      directKindsSet.add(directKind);
+    }
+
+    const shortestChain = findShortestChain(graph, nodeId);
+
+    const revEdges = reverse.get(nodeId) ?? [];
+    const dependents: DependentInfo[] = [];
+    for (const rev of revEdges) {
+      if (rev.parentId === '') continue;
+      const parentNode = graph.nodes.get(rev.parentId);
+      if (!parentNode) continue;
+      dependents.push({
+        nodeId: parentNode.id,
+        name: parentNode.name,
+        version: parentNode.version,
+        kind: rev.kind,
+        requiredByPeer: rev.kind === 'peer',
+      });
+    }
+    dependents.sort((a, b) => a.name.localeCompare(b.name) || a.nodeId.localeCompare(b.nodeId));
+
+    const instanceBlast = computeInstanceBlastRadius(nodeId, dependents, rootNode, reverse);
+    for (const d of instanceBlast.directDependents) allDirectDependents.add(d);
+    for (const r of instanceBlast.affectedRootDeps) allAffectedRootDeps.add(r);
+    for (const p of instanceBlast.requiredByPeer) allRequiredByPeer.add(p);
+
+    instances.push({
+      nodeId,
+      name: node.name,
+      alias: node.alias,
+      version: node.version,
+      isDirect,
+      directKind,
+      optional: node.optional,
+      shortestChain,
+      dependents,
+      blastRadius: instanceBlast,
+    });
+  }
+
+  return {
+    packageName,
+    rootName: graph.rootName,
+    found: instances.length > 0,
+    instances,
+    blastRadius: {
+      isDirectDependency: directKindsSet.size > 0,
+      directKinds: [...directKindsSet].sort(),
+      directDependents: [...allDirectDependents].sort(),
+      affectedRootDeps: [...allAffectedRootDeps].sort(),
+      requiredByPeer: [...allRequiredByPeer].sort(),
+    },
+  };
+}
