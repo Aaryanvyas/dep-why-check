@@ -69,7 +69,7 @@ describe('CLI', () => {
       fetchFn: failingFetch,
     });
     const rendered = formatTerminal(report, { color: false });
-    expect(rendered).toContain('registry check skipped: network unreachable');
+    expect(rendered).toContain('registry check skipped: registry error (network unreachable)');
   });
 
   it('exits with code 1 when package is not in lockfile', async () => {
@@ -87,13 +87,14 @@ describe('CLI', () => {
     expect(msRendered).toContain('my-ms (alias of ms@');
     expect(msRendered).toContain('express-app (via my-ms)');
     expect(msRendered).toContain('scanned 1 file across 1 directory');
-    expect(msRendered).toContain('Affects 1 of your direct dependency.');
+    expect(msRendered).toContain('Affects 1 direct dependency.');
+    expect(msRendered).not.toContain('3 of 3 copies');
     expect(msRendered).toContain('(--verbose for details)');
     expect(msRendered).not.toContain('Checked / Not checked');
 
     const msVerbose = formatTerminal(msReport, { color: false, verbose: true });
     expect(msVerbose).toContain('Checked / Not checked');
-    expect(msVerbose).toContain('Affects 1 of your direct dependency: express.');
+    expect(msVerbose).toContain('Affects 1 direct dependency: express.');
     expect(msVerbose).toContain('scanned 1 file across 1 directory (src)');
 
     const rimrafReport = await inspectPackage('rimraf', { cwd: fixtureDir, offline: true });
@@ -121,6 +122,51 @@ describe('CLI', () => {
     const rendered = formatTerminal(msReport, { color: false });
     expect(rendered).toContain('express-app@1.0.0 -> express@4.22.3 -> debug@2.6.9 -> ms@2.0.0 [prod]');
     expect(rendered).not.toContain('express@4.22.3 [prod] ->');
+  });
+
+  it('reports how many copies ship to production when reachable by both prod and dev paths', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'depcheck-why-prod-dev-'));
+    tempDirs.push(tmpDir);
+    await writeFile(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        name: 'prod-dev-app',
+        version: '1.0.0',
+        dependencies: { 'prod-parent': '1.0.0' },
+        devDependencies: { 'dev-parent': '1.0.0' },
+      }),
+    );
+    await writeFile(
+      path.join(tmpDir, 'package-lock.json'),
+      JSON.stringify({
+        name: 'prod-dev-app',
+        version: '1.0.0',
+        lockfileVersion: 3,
+        packages: {
+          '': {
+            name: 'prod-dev-app',
+            version: '1.0.0',
+            dependencies: { 'prod-parent': '1.0.0' },
+            devDependencies: { 'dev-parent': '1.0.0' },
+          },
+          'node_modules/prod-parent': {
+            version: '1.0.0',
+            dependencies: { shared: '2.0.0' },
+          },
+          'node_modules/dev-parent': {
+            version: '1.0.0',
+            dev: true,
+            dependencies: { shared: '1.0.0' },
+          },
+          'node_modules/shared': { version: '2.0.0' },
+          'node_modules/dev-parent/node_modules/shared': { version: '1.0.0', dev: true },
+        },
+      }),
+    );
+
+    const report = await inspectPackage('shared', { cwd: tmpDir, offline: true });
+    const rendered = formatTerminal(report, { color: false });
+    expect(rendered).toContain('1 of 2 copies ships to production.');
   });
 });
 

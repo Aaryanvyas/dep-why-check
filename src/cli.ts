@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,9 +101,14 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 }
 
-const isMain =
-  process.argv[1] !== undefined &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+let isMain = false;
+if (process.argv[1] !== undefined) {
+  try {
+    isMain = realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    isMain = path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
 
 if (isMain) {
   runCli(process.argv.slice(2)).then((code) => {

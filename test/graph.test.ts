@@ -69,6 +69,8 @@ describe('lockfile + graph analyzer (real fixtures)', () => {
     expect(analysis.found).toBe(true);
     expect(analysis.instances[0].isDirect).toBe(true);
     expect(analysis.blastRadius.requiredByPeer).toEqual(['react-dom']);
+    expect(analysis.blastRadius.affectedRootDeps).toEqual([]);
+    expect(analysis.blastRadius.peerAffectedRootDeps).toEqual(['react-dom']);
     expect(analysis.instances[0].dependents).toContainEqual(
       expect.objectContaining({
         name: 'react-dom',

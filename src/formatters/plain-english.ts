@@ -244,6 +244,20 @@ export function buildVerdict(
     headline = `${packageName} is unused in source, but other installed packages depend on it.`;
   }
 
+  const vulnCount = vulnerabilities.vulnerabilities.length;
+  if (vulnCount > 0) {
+    const fixedVersions = vulnerabilities.vulnerabilities
+      .map((v) => v.fixedVersion)
+      .filter((v): v is string => Boolean(v));
+    const upgradeTarget = fixedVersions[fixedVersions.length - 1] ?? registry.latestVersion;
+    const vulnLabel = `${vulnCount} known ${vulnCount === 1 ? 'vulnerability' : 'vulnerabilities'}`;
+    if (safeToRemove === 'no') {
+      headline = `${headline}; upgrade${upgradeTarget ? ` to ${upgradeTarget}` : ''} (${vulnLabel})`;
+    } else {
+      headline = `${headline} (${vulnLabel}${upgradeTarget ? `; upgrade to ${upgradeTarget}` : ''})`;
+    }
+  }
+
   return {
     safeToRemove,
     headline,

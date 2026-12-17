@@ -17,18 +17,42 @@ interface OsvResponse {
     details?: string;
     severity?: Array<{ type: string; score: string }>;
     database_specific?: { severity?: string };
+    affected?: Array<{
+      ranges?: Array<{
+        events?: Array<{ introduced?: string; fixed?: string }>;
+      }>;
+    }>;
     references?: Array<{ type: string; url: string }>;
   }>;
 }
 
-function formatErrorReason(err: unknown): string {
+const NETWORK_ERROR_CODES = new Set([
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+]);
+
+function formatErrorReason(err: unknown, source: 'registry' | 'OSV', timeoutMs: number): string {
   if (err instanceof Error) {
     if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-      return 'request timed out';
+      const secs = (timeoutMs / 1000).toFixed(1).replace(/\.0$/, '');
+      return `timeout (${secs}s)`;
     }
-    return err.message;
+    const errWithCode = err as Error & { code?: string; cause?: { code?: string } };
+    const code = errWithCode.code ?? errWithCode.cause?.code;
+    if (
+      err.message === 'fetch failed' ||
+      (code !== undefined && NETWORK_ERROR_CODES.has(code)) ||
+      NETWORK_ERROR_CODES.has(err.message)
+    ) {
+      return 'no connection';
+    }
+    return `${source} error (${err.message})`;
   }
-  return String(err);
+  return `${source} error (${String(err)})`;
 }
 
 /**
@@ -55,24 +79,25 @@ export async function fetchRegistryInfo(
     });
 
     if (!res.ok) {
-      return { skippedReason: `HTTP ${res.status}` };
+      return { skippedReason: `registry error (HTTP ${res.status})` };
     }
 
     const data = (await res.json()) as NpmPackument;
     const latestVersion = data['dist-tags']?.latest;
-    const lastPublishDate =
-      data.time?.[installedVersion] ??
-      (latestVersion ? data.time?.[latestVersion] : undefined) ??
-      data.time?.modified;
+    const installedPublishDate = data.time?.[installedVersion];
+    const latestPublishDate = latestVersion ? data.time?.[latestVersion] : undefined;
+    const lastPublishDate = installedPublishDate ?? latestPublishDate ?? data.time?.modified;
     const deprecated = data.versions?.[installedVersion]?.deprecated;
 
     return {
       latestVersion,
+      installedPublishDate,
+      latestPublishDate,
       lastPublishDate,
       deprecated,
     };
   } catch (err) {
-    return { skippedReason: formatErrorReason(err) };
+    return { skippedReason: formatErrorReason(err, 'registry', timeoutMs) };
   }
 }
 
@@ -104,7 +129,7 @@ export async function fetchVulnerabilities(
     });
 
     if (!res.ok) {
-      return { vulnerabilities: [], skippedReason: `HTTP ${res.status}` };
+      return { vulnerabilities: [], skippedReason: `OSV error (HTTP ${res.status})` };
     }
 
     const data = (await res.json()) as OsvResponse;
@@ -112,6 +137,10 @@ export async function fetchVulnerabilities(
       const severity =
         v.database_specific?.severity ??
         v.severity?.[0]?.score;
+      const fixedVersion = v.affected
+        ?.flatMap((a) => a.ranges ?? [])
+        .flatMap((r) => r.events ?? [])
+        .find((e) => e.fixed)?.fixed;
       const advisoryUrl =
         v.references?.find((r) => r.type === 'ADVISORY')?.url ??
         v.references?.[0]?.url ??
@@ -121,13 +150,13 @@ export async function fetchVulnerabilities(
         id: v.id,
         summary: v.summary ?? v.details?.slice(0, 120),
         severity,
+        fixedVersion,
         url: advisoryUrl,
       };
     });
 
     return { vulnerabilities };
   } catch (err) {
-    return { vulnerabilities: [], skippedReason: formatErrorReason(err) };
+    return { vulnerabilities: [], skippedReason: formatErrorReason(err, 'OSV', timeoutMs) };
   }
 }
-

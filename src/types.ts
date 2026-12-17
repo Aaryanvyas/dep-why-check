@@ -61,8 +61,10 @@ export interface DependentInfo {
 export interface InstanceBlastRadius {
   /** Direct dependents (names) of this specific installed instance */
   directDependents: string[];
-  /** Top-level root dependencies that rely on this specific instance */
+  /** Top-level root dependencies that rely on this specific instance via non-peer edges */
   affectedRootDeps: string[];
+  /** Top-level root dependencies that reach this instance only via peer edges */
+  peerAffectedRootDeps: string[];
   /** Direct dependents that require this instance as a peer dependency */
   requiredByPeer: string[];
 }
@@ -87,8 +89,10 @@ export interface BlastRadius {
   directKinds: DependencyKind[];
   /** Aggregated direct dependents across all installed instances */
   directDependents: string[];
-  /** Aggregated top-level root dependencies across all installed instances */
+  /** Aggregated top-level root dependencies across all installed instances (non-peer) */
   affectedRootDeps: string[];
+  /** Top-level root dependencies that reach this package only via peer edges */
+  peerAffectedRootDeps: string[];
   /** Aggregated peer dependents across all installed instances */
   requiredByPeer: string[];
 }
@@ -129,6 +133,8 @@ export interface UsageAnalysis {
 
 export interface RegistryInfo {
   latestVersion?: string;
+  installedPublishDate?: string;
+  latestPublishDate?: string;
   lastPublishDate?: string;
   deprecated?: string;
   skippedReason?: string;
@@ -138,6 +144,7 @@ export interface VulnerabilityInfo {
   id: string;
   summary?: string;
   severity?: string;
+  fixedVersion?: string;
   url?: string;
 }
 

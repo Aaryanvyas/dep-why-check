@@ -323,5 +323,26 @@ describe('verdict engine (plain-english)', () => {
     expect(verdict.safeToRemove).toBe('caution');
     expect(verdict.headline).toBe('ms is pulled in by a, b, c (+2 more).');
   });
+
+  it('mentions vulnerabilities and fixed version in verdict headline when OSV finds issues', () => {
+    const vulns: VulnerabilityResult = {
+      vulnerabilities: [
+        { id: 'GHSA-1', summary: 'Issue', fixedVersion: '4.18.1' },
+        { id: 'GHSA-2', summary: 'Issue 2', fixedVersion: '4.18.1' },
+      ],
+    };
+    const usage: UsageAnalysis = {
+      isUsedInSource: true,
+      isUsedInScripts: false,
+      isUsedInConfig: false,
+      hits: [{ file: 'src/index.ts', line: 1, kind: 'import', specifier: 'example-pkg' }],
+      scannedFiles: 5,
+      scannedDirs: ['src'],
+    };
+    const verdict = buildVerdict(makeGraph(), usage, cleanRegistry, vulns);
+    expect(verdict.safeToRemove).toBe('no');
+    expect(verdict.headline).toContain('upgrade to 4.18.1');
+    expect(verdict.headline).toContain('2 known vulnerabilities');
+  });
 });
 

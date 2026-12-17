@@ -4,8 +4,8 @@
   "description": "Explain why a package is in your JS project's dependency tree, in plain English.",
   "type": "module",
   "bin": {
-    "why": "./dist/cli.js",
-    "depcheck-why": "./dist/cli.js"
+    "why": "dist/cli.js",
+    "depcheck-why": "dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -18,8 +18,13 @@
   },
   "scripts": {
     "build": "tsc",
+    "prepublishOnly": "npm run build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dewolf/depcheck-why.git"
   },
   "keywords": [
     "dependencies",
@@ -36,4 +41,3 @@
     "vitest": "^3.0.0"
   }
 }
-

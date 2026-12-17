@@ -91,6 +91,17 @@ export function formatTerminal(
   for (const note of report.verdict.explanation) {
     lines.push(`  ${c.dim('•')} ${note}`);
   }
+  if (report.graph.instances.length > 1) {
+    const prodCount = report.graph.instances.filter(
+      (i) => i.shortestChain.rootKind === 'prod',
+    ).length;
+    if (prodCount > 0 && prodCount < report.graph.instances.length) {
+      const verb = prodCount === 1 ? 'ships' : 'ship';
+      lines.push(
+        `  ${c.dim('•')} ${prodCount} of ${report.graph.instances.length} copies ${verb} to production.`,
+      );
+    }
+  }
   const affectedCount = report.graph.blastRadius.affectedRootDeps.length;
   if (affectedCount > 0) {
     const depWord = affectedCount === 1 ? 'dependency' : 'dependencies';
@@ -98,7 +109,17 @@ export function formatTerminal(
       ? `: ${report.graph.blastRadius.affectedRootDeps.join(', ')}`
       : '';
     lines.push(
-      `  ${c.dim('•')} Affects ${affectedCount} of your direct ${depWord}${detail}.`,
+      `  ${c.dim('•')} Affects ${affectedCount} direct ${depWord}${detail}.`,
+    );
+  }
+  const peerAffectedCount = report.graph.blastRadius.peerAffectedRootDeps.length;
+  if (peerAffectedCount > 0) {
+    const peerDepWord = peerAffectedCount === 1 ? 'dependency' : 'dependencies';
+    const detail = options.verbose
+      ? `: ${report.graph.blastRadius.peerAffectedRootDeps.join(', ')}`
+      : '';
+    lines.push(
+      `  ${c.dim('•')} Also reached via peer edges by ${peerAffectedCount} direct ${peerDepWord}${detail}.`,
     );
   }
 
@@ -175,10 +196,16 @@ export function formatTerminal(
   if (report.registry.skippedReason) {
     lines.push(`  ${c.dim(`registry check skipped: ${report.registry.skippedReason}`)}`);
   } else {
+    const primaryVersion = report.graph.instances[0]?.version ?? 'unknown';
     const latest = report.registry.latestVersion ?? 'unknown';
-    const published = formatDate(report.registry.lastPublishDate);
+    const installedDate = formatDate(
+      report.registry.installedPublishDate ?? report.registry.lastPublishDate,
+    );
+    const latestDate = formatDate(report.registry.latestPublishDate);
     const depNote = report.registry.deprecated ? c.red(` [DEPRECATED: ${report.registry.deprecated}]`) : '';
-    lines.push(`  Last publish: ${published}  ${c.dim('·')}  Latest: ${latest}${depNote}`);
+    lines.push(
+      `  Installed v${primaryVersion} published: ${installedDate}  ${c.dim('·')}  Latest: v${latest} (${latestDate})${depNote}`,
+    );
   }
 
   if (report.vulnerabilities.skippedReason) {

@@ -116,24 +116,35 @@ function computeInstanceBlastRadius(
   const directDependents = [...new Set(dependents.map((d) => d.name))].sort();
   const requiredByPeer = [...new Set(dependents.filter((d) => d.requiredByPeer).map((d) => d.name))].sort();
 
-  const ancestors = new Set<string>([nodeId]);
-  const revQueue = [nodeId];
-  while (revQueue.length > 0) {
-    const curr = revQueue.shift()!;
-    const parents = reverse.get(curr) ?? [];
-    for (const p of parents) {
-      if (p.parentId !== '' && !ancestors.has(p.parentId)) {
-        ancestors.add(p.parentId);
-        revQueue.push(p.parentId);
+  const walkAncestors = (includePeer: boolean): Set<string> => {
+    const ancestors = new Set<string>([nodeId]);
+    const revQueue = [nodeId];
+    while (revQueue.length > 0) {
+      const curr = revQueue.shift()!;
+      const parents = reverse.get(curr) ?? [];
+      for (const p of parents) {
+        if (!includePeer && p.kind === 'peer') continue;
+        if (p.parentId !== '' && !ancestors.has(p.parentId)) {
+          ancestors.add(p.parentId);
+          revQueue.push(p.parentId);
+        }
       }
     }
-  }
+    return ancestors;
+  };
+
+  const nonPeerAncestors = walkAncestors(false);
+  const allAncestors = walkAncestors(true);
 
   const affectedRootDeps: string[] = [];
+  const peerAffectedRootDeps: string[] = [];
   if (rootNode) {
     for (const edge of rootNode.edges) {
-      if (edge.targetId !== nodeId && ancestors.has(edge.targetId)) {
+      if (edge.targetId === nodeId) continue;
+      if (nonPeerAncestors.has(edge.targetId)) {
         affectedRootDeps.push(edge.name);
+      } else if (allAncestors.has(edge.targetId)) {
+        peerAffectedRootDeps.push(edge.name);
       }
     }
   }
@@ -141,6 +152,7 @@ function computeInstanceBlastRadius(
   return {
     directDependents,
     affectedRootDeps: [...new Set(affectedRootDeps)].sort(),
+    peerAffectedRootDeps: [...new Set(peerAffectedRootDeps)].sort(),
     requiredByPeer,
   };
 }
@@ -164,6 +176,7 @@ export function analyzeGraph(graph: LockfileGraph, packageName: string): GraphAn
   const directKindsSet = new Set<DependencyKind>();
   const allDirectDependents = new Set<string>();
   const allAffectedRootDeps = new Set<string>();
+  const allPeerAffectedRootDeps = new Set<string>();
   const allRequiredByPeer = new Set<string>();
   const instances: InstalledInstance[] = [];
 
@@ -200,6 +213,7 @@ export function analyzeGraph(graph: LockfileGraph, packageName: string): GraphAn
     const instanceBlast = computeInstanceBlastRadius(nodeId, dependents, rootNode, reverse);
     for (const d of instanceBlast.directDependents) allDirectDependents.add(d);
     for (const r of instanceBlast.affectedRootDeps) allAffectedRootDeps.add(r);
+    for (const pr of instanceBlast.peerAffectedRootDeps) allPeerAffectedRootDeps.add(pr);
     for (const p of instanceBlast.requiredByPeer) allRequiredByPeer.add(p);
 
     instances.push({
@@ -216,6 +230,10 @@ export function analyzeGraph(graph: LockfileGraph, packageName: string): GraphAn
     });
   }
 
+  const peerOnlyRootDeps = [...allPeerAffectedRootDeps]
+    .filter((d) => !allAffectedRootDeps.has(d))
+    .sort();
+
   return {
     packageName,
     rootName: graph.rootName,
@@ -226,6 +244,7 @@ export function analyzeGraph(graph: LockfileGraph, packageName: string): GraphAn
       directKinds: [...directKindsSet].sort(),
       directDependents: [...allDirectDependents].sort(),
       affectedRootDeps: [...allAffectedRootDeps].sort(),
+      peerAffectedRootDeps: peerOnlyRootDeps,
       requiredByPeer: [...allRequiredByPeer].sort(),
     },
   };

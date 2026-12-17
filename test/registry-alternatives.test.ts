@@ -63,15 +63,24 @@ describe('registry and OSV lookups', () => {
     expect(osv.vulnerabilities[0].severity).toBe('HIGH');
   });
 
-  it('returns skippedReason when network fails', async () => {
-    const failingFetch = (async () => {
-      throw new Error('ENOTFOUND');
+  it('distinguishes no connection, timeout (2.5s), registry error, and OSV error', async () => {
+    const noConnFetch = (async () => {
+      throw new TypeError('fetch failed');
     }) as unknown as typeof fetch;
+    expect((await fetchRegistryInfo('lodash', '4.17.21', { fetchFn: noConnFetch })).skippedReason).toBe('no connection');
+    expect((await fetchVulnerabilities('lodash', '4.17.21', { fetchFn: noConnFetch })).skippedReason).toBe('no connection');
 
-    const reg = await fetchRegistryInfo('lodash', '4.17.21', { fetchFn: failingFetch });
-    const osv = await fetchVulnerabilities('lodash', '4.17.21', { fetchFn: failingFetch });
-    expect(reg.skippedReason).toBe('ENOTFOUND');
-    expect(osv.skippedReason).toBe('ENOTFOUND');
+    const timeoutFetch = (async () => {
+      const err = new Error('The operation was aborted due to timeout');
+      err.name = 'TimeoutError';
+      throw err;
+    }) as unknown as typeof fetch;
+    expect((await fetchRegistryInfo('lodash', '4.17.21', { fetchFn: timeoutFetch })).skippedReason).toBe('timeout (2.5s)');
+    expect((await fetchVulnerabilities('lodash', '4.17.21', { fetchFn: timeoutFetch })).skippedReason).toBe('timeout (2.5s)');
+
+    const httpErrFetch = (async () => new Response('Server Error', { status: 503 })) as unknown as typeof fetch;
+    expect((await fetchRegistryInfo('lodash', '4.17.21', { fetchFn: httpErrFetch })).skippedReason).toBe('registry error (HTTP 503)');
+    expect((await fetchVulnerabilities('lodash', '4.17.21', { fetchFn: httpErrFetch })).skippedReason).toBe('OSV error (HTTP 503)');
   });
 });
 
