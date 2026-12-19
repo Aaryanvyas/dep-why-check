@@ -1,45 +1,114 @@
 # depwhy
 
-Explain why any package is in your JavaScript/TypeScript project's dependency tree, in plain English.
+Explain why any package is in your JavaScript or TypeScript project's dependency tree, in plain English.
 
-Requires **Node.js 20+**.
+> Requires **Node.js 20+** · Licensed under **MIT**
 
-## Usage
+## Why `depwhy`?
+
+When a security scanner, bundle audit, or `node_modules` check flags a package you don't recognize, `depwhy` answers the practical questions in one screen:
+
+- **Where did it come from?** Shortest dependency chain(s) back to your root app, including duplicate hoisted/nested versions, `npm:` aliases, and `peerDependencies`.
+- **How much space does it take?** On-disk `node_modules` size per instance and total.
+- **Do you actually use it?** Scans source files (`.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts`), `package.json` scripts & config keys, `*.config.*`, `.babelrc*`, `.eslintrc*`, `.github/workflows/*`, `.husky/*`, `.storybook`/`.vitepress`, and `Dockerfile`.
+- **Is it maintained or vulnerable?** Optional npm registry publish dates & deprecation status plus [OSV](https://osv.dev/) vulnerability checks with fixed-version upgrade targets.
+- **What happens if I remove it?** Plain-English verdict (`LIKELY SAFE`, `DO NOT REMOVE`, `CAUTION`, or `UNKNOWN`) and blast radius across your direct dependencies.
+- **Is there a lighter/native alternative?** Suggests built-in Node/Web APIs (e.g. `fetch()`, `crypto.randomUUID()`, `fs.rm()`, `fs.glob` on Node 22+) or smaller replacements when known.
+
+---
+
+## Quick Start
+
+Run directly with `npx`:
 
 ```bash
 npx depwhy <package>
 ```
 
-Or install globally / locally to use `depwhy` directly:
+Or install globally:
 
 ```bash
 npm install -g depwhy
 depwhy lodash
 ```
 
-### Options
+### Example Output
 
-- `--json` — Output machine-readable JSON
-- `--offline` — Skip npm registry and OSV vulnerability lookups
-- `--no-color` — Disable ANSI colors in terminal output
-- `--verbose` — Show full Checked / Not checked breakdown, affected dependency names, and scanned directories
-- `--cwd <dir>` — Project directory to inspect (defaults to current working directory)
-- `-h, --help` — Show help message
-- `-v, --version` — Show version number
+```text
+depwhy ms  v2.0.0, 2.1.3  ·  19.2 KB total
+────────────────────────────────────────────────────────
+Verdict: CAUTION — ms is pulled in by debug, send; direct alias my-ms can be removed independently.
+  • ms is installed both transitively (pulled in by debug, send) and as a direct npm alias (my-ms (alias of ms@2.1.3)), which you can remove independently in package.json.
+  • Multiple versions are installed (2.0.0, 2.1.3) due to conflicting version ranges.
+  • Affects 1 direct dependency.
 
-## What It Checks
+Dependency Chain
+  (node_modules/ms · 6.1 KB) express-app@1.0.0 -> express@4.22.3 -> debug@2.6.9 -> ms@2.0.0 [prod]
+  Required by: debug
+  (node_modules/my-ms · 6.6 KB) express-app@1.0.0 -> my-ms (alias of ms@2.1.3) [prod]
+  Required by: express-app (via my-ms)
+  (node_modules/send/node_modules/ms · 6.6 KB) express-app@1.0.0 -> express@4.22.3 -> send@0.19.2 -> ms@2.1.3 [prod]
+  Required by: send
 
-- **Installed version & size**: Exact version(s) in `package-lock.json` and on-disk `node_modules` size (per-instance and total)
-- **Dependency chain**: Shortest path back to the root app (including duplicate hoisted/nested versions, `npm:` aliases, and peer dependencies)
-- **Source, script & config usage**: Scans `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts` files, `package.json` scripts and config keys (`jest`, `babel`, `eslintConfig`, `lint-staged`, `husky`), `*.config.*`, `.babelrc*`, `.eslintrc*`, `.github/workflows/*`, `.husky/*`, and `Dockerfile`
-- **Maintenance & security**: Optional npm registry publish/deprecation status and [OSV](https://osv.dev/) vulnerability lookups (with graceful offline/failure fallback)
-- **Plain-English verdict**: Whether it is likely safe to remove and what else would break
-- **Suggested alternatives**: Native Node/Web APIs or lighter replacements when known (e.g., `fetch()`, `crypto.randomUUID()`, `fs.rm()`, `fs.glob` on Node 22+)
+Source Usage
+  ✓ Not imported in source code, scripts, or config (scanned 1 file across 1 directory)
+
+Maintenance & Security
+  Installed: v2.0.0 (2017-05-16), v2.1.3 (2020-12-08)  ·  Latest: v2.1.3 (2020-12-08)
+  ✓ No known OSV vulnerabilities
+
+What Would Break
+  ! Directly depended on by: debug, send.
+  ! Root alias in package.json: express-app (via my-ms) (removable independently of transitive dependents).
+
+Checked: lockfile, 1 file, scripts, config, registry/OSV · Not checked: dynamic imports, runtime plugins (--verbose for details)
+```
+
+---
+
+## CLI Options
+
+| Option | Description |
+| :--- | :--- |
+| `--json` | Output machine-readable JSON (`PackageReport`) |
+| `--offline` | Skip npm registry and OSV vulnerability lookups |
+| `--no-color` | Disable ANSI colors in terminal output (also respects `NO_COLOR`) |
+| `--verbose` | Show full `Checked / Not checked` breakdown, affected dependency names, and scanned directories |
+| `--cwd <dir>` | Project directory to inspect (defaults to current working directory) |
+| `-h, --help` | Show help message |
+| `-v, --version` | Show version number |
+
+---
+
+## Programmatic API
+
+```ts
+import { inspectPackage } from 'depwhy';
+
+const report = await inspectPackage('lodash', {
+  cwd: process.cwd(),
+  offline: false,
+});
+
+console.log(report.verdict.safeToRemove, report.verdict.headline);
+```
+
+---
 
 ## Roadmap
 
-- `pnpm-lock.yaml` and `yarn.lock` support
+- `pnpm-lock.yaml` and `yarn.lock` (v1 & Berry) support
 - `package-lock.json` v1 support
 - `--all-paths` flag to display every dependency chain, not just the shortest
-- `.vue` and `.svelte` single-file component import scanning
+- `.vue` and `.svelte` single-file component `<script>` scanning
 - Exclusive transitive size calculation
+
+---
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and [GOOD_FIRST_ISSUES.md](GOOD_FIRST_ISSUES.md). You can claim any open issue on GitHub by commenting `/assign`.
+
+## License
+
+[MIT](LICENSE)
