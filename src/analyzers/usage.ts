@@ -24,6 +24,20 @@ const SKIP_DIRS = new Set([
   '.cache',
 ]);
 
+const ALLOWED_DOT_DIRS = new Set([
+  '.github',
+  '.husky',
+  '.storybook',
+  '.vitepress',
+  '.docusaurus',
+  '.vuepress',
+  '.circleci',
+  '.devcontainer',
+  '.changeset',
+  '.vscode',
+  '.config',
+]);
+
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -39,6 +53,7 @@ function isConfigFile(relPath: string): boolean {
   if (/^\.eslintrc(?:\.[^.]+)?$/i.test(base)) return true;
   if (/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(relPath)) return true;
   if (/^\.husky\/[^/]+$/i.test(relPath)) return true;
+  if (/^\.(?:storybook|vitepress)\/.+\.(?:[cm]?[jt]sx?|json|ya?ml)$/i.test(relPath)) return true;
   if (/^Dockerfile(?:\..+)?$/i.test(base)) return true;
   return false;
 }
@@ -61,7 +76,7 @@ async function collectFiles(
   for (const entry of entries) {
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
-      if (entry.name.startsWith('.') && entry.name !== '.github' && entry.name !== '.husky') continue;
+      if (entry.name.startsWith('.') && !ALLOWED_DOT_DIRS.has(entry.name)) continue;
       await collectFiles(
         rootDir,
         path.resolve(currentDir, entry.name),

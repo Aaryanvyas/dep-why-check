@@ -155,5 +155,45 @@ describe('usage analyzer', () => {
     expect(dockerUsage.isUsedInConfig).toBe(true);
     expect(dockerUsage.hits[0].file).toBe('Dockerfile');
   });
+
+  it('scans config dot-directories like .storybook and .vitepress while skipping other hidden directories', async () => {
+    const dir = await makeTempProject();
+    await mkdir(path.resolve(dir, '.storybook'), { recursive: true });
+    await mkdir(path.resolve(dir, '.vitepress'), { recursive: true });
+    await mkdir(path.resolve(dir, '.secret-cache'), { recursive: true });
+
+    await writeFile(
+      path.resolve(dir, '.storybook', 'main.ts'),
+      [
+        "import type { StorybookConfig } from '@storybook/react-vite';",
+        "export default { addons: ['@storybook/addon-essentials'] };",
+      ].join('\n'),
+    );
+    await writeFile(
+      path.resolve(dir, '.vitepress', 'config.mts'),
+      "import { defineConfig } from 'vitepress';\nexport default defineConfig({});\n",
+    );
+    await writeFile(
+      path.resolve(dir, '.secret-cache', 'ignored.ts'),
+      "import x from 'should-not-scan';\n",
+    );
+
+    const storybookUsage = await analyzeUsage(dir, '@storybook/react-vite');
+    expect(storybookUsage.isUsedInSource).toBe(true);
+    expect(storybookUsage.hits[0].file).toBe('.storybook/main.ts');
+    expect(storybookUsage.scannedDirs).toEqual(['.storybook', '.vitepress']);
+
+    const addonUsage = await analyzeUsage(dir, '@storybook/addon-essentials');
+    expect(addonUsage.isUsedInConfig).toBe(true);
+    expect(addonUsage.hits[0]).toMatchObject({ file: '.storybook/main.ts', kind: 'config' });
+
+    const vitepressUsage = await analyzeUsage(dir, 'vitepress');
+    expect(vitepressUsage.isUsedInSource).toBe(true);
+    expect(vitepressUsage.hits[0].file).toBe('.vitepress/config.mts');
+
+    const ignoredUsage = await analyzeUsage(dir, 'should-not-scan');
+    expect(ignoredUsage.isUsedInSource).toBe(false);
+    expect(ignoredUsage.hits).toEqual([]);
+  });
 });
 
