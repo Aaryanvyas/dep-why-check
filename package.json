@@ -22,6 +22,10 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dewolf1/dep-why-check.git"
+  },
   "keywords": [
     "dependencies",
     "lockfile",
