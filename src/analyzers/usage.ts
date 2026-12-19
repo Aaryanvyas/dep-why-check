@@ -38,6 +38,29 @@ const ALLOWED_DOT_DIRS = new Set([
   '.config',
 ]);
 
+async function loadSkipDirs(rootDir: string): Promise<Set<string>> {
+  const skipDirs = new Set(SKIP_DIRS);
+  let raw: string;
+  try {
+    raw = await readFile(path.resolve(rootDir, '.gitignore'), 'utf8');
+  } catch {
+    return skipDirs;
+  }
+
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('!')) continue;
+    let entry = line.replace(/^\.\//, '').replace(/^\/+/, '');
+    if (!entry.endsWith('/')) continue;
+    entry = entry.slice(0, -1);
+    if (!entry || entry === '.' || entry === '..') continue;
+    if (entry.includes('/') || /[*?[\]]/.test(entry)) continue;
+    skipDirs.add(entry);
+  }
+
+  return skipDirs;
+}
+
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -64,6 +87,7 @@ async function collectFiles(
   sourceFiles: string[],
   configFiles: string[],
   scannedDirs: Set<string>,
+  skipDirs: Set<string>,
 ): Promise<void> {
   let entries;
   try {
@@ -75,7 +99,7 @@ async function collectFiles(
   let hasScannedFileInDir = false;
   for (const entry of entries) {
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue;
+      if (skipDirs.has(entry.name)) continue;
       if (entry.name.startsWith('.') && !ALLOWED_DOT_DIRS.has(entry.name)) continue;
       await collectFiles(
         rootDir,
@@ -83,6 +107,7 @@ async function collectFiles(
         sourceFiles,
         configFiles,
         scannedDirs,
+        skipDirs,
       );
     } else if (entry.isFile()) {
       const fullPath = path.resolve(currentDir, entry.name);
@@ -274,8 +299,9 @@ export async function analyzeUsage(cwd: string, packageName: string): Promise<Us
   const sourceFiles: string[] = [];
   const configFiles: string[] = [];
   const scannedDirsSet = new Set<string>();
+  const skipDirs = await loadSkipDirs(cwd);
 
-  await collectFiles(cwd, cwd, sourceFiles, configFiles, scannedDirsSet);
+  await collectFiles(cwd, cwd, sourceFiles, configFiles, scannedDirsSet, skipDirs);
 
   const hits: UsageHit[] = [];
   const hitLinesByFile = new Map<string, Set<number>>();
