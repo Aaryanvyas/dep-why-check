@@ -236,5 +236,37 @@ describe('usage analyzer', () => {
     expect(ignoredUsage.isUsedInSource).toBe(false);
     expect(ignoredUsage.hits).toEqual([]);
   });
+
+  it('skips top-level directory entries declared in .gitignore', async () => {
+    const dir = await makeTempProject();
+    await mkdir(path.resolve(dir, 'src'), { recursive: true });
+    await mkdir(path.resolve(dir, 'out'), { recursive: true });
+    await mkdir(path.resolve(dir, '.output'), { recursive: true });
+    await mkdir(path.resolve(dir, 'storybook-static'), { recursive: true });
+
+    await writeFile(
+      path.resolve(dir, '.gitignore'),
+      [
+        '# build outputs',
+        'out/',
+        '/.output/',
+        'storybook-static/',
+        '*.log',
+        '!important/',
+      ].join('\n'),
+    );
+    await writeFile(path.resolve(dir, 'src', 'index.ts'), "import x from 'active-pkg';\n");
+    await writeFile(path.resolve(dir, 'out', 'bundle.js'), "import y from 'generated-pkg';\n");
+    await writeFile(path.resolve(dir, '.output', 'server.mjs'), "import z from 'generated-pkg';\n");
+    await writeFile(path.resolve(dir, 'storybook-static', 'assets.js'), "import s from 'generated-pkg';\n");
+
+    const activeUsage = await analyzeUsage(dir, 'active-pkg');
+    expect(activeUsage.isUsedInSource).toBe(true);
+    expect(activeUsage.scannedDirs).toEqual(['src']);
+
+    const generatedUsage = await analyzeUsage(dir, 'generated-pkg');
+    expect(generatedUsage.isUsedInSource).toBe(false);
+    expect(generatedUsage.hits).toEqual([]);
+  });
 });
 
