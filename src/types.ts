@@ -25,7 +25,7 @@ export interface LockfileNode {
 }
 
 export interface LockfileGraph {
-  lockfileType: 'npm';
+  lockfileType: 'npm' | 'pnpm';
   lockfileVersion: number;
   rootName: string;
   rootVersion: string;
