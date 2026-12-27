@@ -19,6 +19,8 @@ Options:
   --no-color       Disable ANSI colors in terminal output
   --verbose        Show full Checked / Not checked breakdown
   --all-paths      Show every dependency chain to the package, not just the shortest (up to 100 per copy)
+  --fail-on-vuln   Exit with code 1 if OSV reports any known vulnerabilities
+  --fail-on-unused Exit with code 1 if a direct dependency verdict is LIKELY SAFE
   --timeout <ms>   Network timeout in milliseconds for registry/OSV lookups (default: 2500)
   --cwd <dir>      Project directory to inspect (default: current directory)
   -h, --help       Show this help message
@@ -52,6 +54,8 @@ export async function runCli(argv: string[]): Promise<number> {
         'no-color': { type: 'boolean', default: false },
         verbose: { type: 'boolean', default: false },
         'all-paths': { type: 'boolean', default: false },
+        'fail-on-vuln': { type: 'boolean', default: false },
+        'fail-on-unused': { type: 'boolean', default: false },
         timeout: { type: 'string' },
         cwd: { type: 'string' },
         help: { type: 'boolean', short: 'h', default: false },
@@ -113,7 +117,19 @@ export async function runCli(argv: string[]): Promise<number> {
       }
     }
 
-    return reports.every((report) => report.graph.found) ? 0 : 1;
+    const hasMissing = reports.some((report) => !report.graph.found);
+    const hasVuln =
+      values['fail-on-vuln'] &&
+      reports.some((report) => report.vulnerabilities.vulnerabilities.length > 0);
+    const hasUnusedDirect =
+      values['fail-on-unused'] &&
+      reports.some(
+        (report) =>
+          report.graph.found &&
+          report.graph.blastRadius.isDirectDependency &&
+          report.verdict.safeToRemove === 'yes',
+      );
+    return hasMissing || hasVuln || hasUnusedDirect ? 1 : 0;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`Error: ${msg}`);
