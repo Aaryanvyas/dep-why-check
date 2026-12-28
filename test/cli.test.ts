@@ -41,6 +41,8 @@ describe('CLI', () => {
         --no-color       Disable ANSI colors in terminal output
         --verbose        Show full Checked / Not checked breakdown
         --all-paths      Show every dependency chain to the package, not just the shortest (up to 100 per copy)
+        --fail-on-vuln   Exit with code 1 if OSV reports any known vulnerabilities
+        --fail-on-unused Exit with code 1 if a direct dependency verdict is LIKELY SAFE
         --timeout <ms>   Network timeout in milliseconds for registry/OSV lookups (default: 2500)
         --cwd <dir>      Project directory to inspect (default: current directory)
         -h, --help       Show this help message
@@ -441,5 +443,46 @@ describe('CLI', () => {
     const partialRendered = formatTerminal(partial, { color: false });
     expect(partialRendered).toContain('vulnerability check skipped: OSV error (HTTP 503) for v2.0.0');
     expect(partialRendered).toContain('GHSA-nested (v2.1.3) ReDoS');
+  });
+
+  it('exits 1 under --fail-on-unused only when a direct dependency is LIKELY SAFE', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      expect(await runCli(['rimraf', '--cwd', fixtureDir, '--offline', '--fail-on-unused'])).toBe(1);
+      expect(await runCli(['express', '--cwd', fixtureDir, '--offline', '--fail-on-unused'])).toBe(0);
+      expect(await runCli(['ms', '--cwd', fixtureDir, '--offline', '--fail-on-unused'])).toBe(0);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('exits 1 under --fail-on-vuln when OSV reports vulnerabilities and 0 when clean', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    let returnVuln = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('osv.dev')) {
+          return new Response(
+            JSON.stringify({
+              vulns: returnVuln ? [{ id: 'GHSA-test-1', summary: 'Test advisory' }] : [],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ 'dist-tags': { latest: '4.22.3' }, time: {} }), {
+          status: 200,
+        });
+      }),
+    );
+    try {
+      expect(await runCli(['express', '--cwd', fixtureDir, '--fail-on-vuln'])).toBe(1);
+      returnVuln = false;
+      expect(await runCli(['express', '--cwd', fixtureDir, '--fail-on-vuln'])).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      logSpy.mockRestore();
+    }
   });
 });
