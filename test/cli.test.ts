@@ -537,4 +537,59 @@ describe('CLI', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('displays OSV advisory URLs in terminal output and uses OSC 8 links on TTY', async () => {
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('registry.npmjs.org')) {
+        return new Response(
+          JSON.stringify({
+            'dist-tags': { latest: '2.1.3' },
+            time: { '2.0.0': '2017-05-16T12:26:06.610Z', '2.1.3': '2020-12-08T13:54:35.223Z' },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          vulns: [
+            {
+              id: 'GHSA-1111-2222-3333',
+              summary: 'Example ReDoS vulnerability',
+              database_specific: { severity: 'HIGH' },
+              references: [{ type: 'ADVISORY', url: 'https://github.com/advisories/GHSA-1111-2222-3333' }],
+            },
+            {
+              id: 'GHSA-4444-5555-6666',
+              summary: 'Fallback OSV URL vulnerability',
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const report = await inspectPackage('ms', { cwd: fixtureDir, fetchFn: mockFetch });
+    const plain = formatTerminal(report, { color: false });
+    expect(plain).toContain('GHSA-1111-2222-3333 (v2.0.0, v2.1.3) [HIGH] Example ReDoS vulnerability');
+    expect(plain).toContain('https://github.com/advisories/GHSA-1111-2222-3333');
+    expect(plain).toContain('GHSA-4444-5555-6666 (v2.0.0, v2.1.3) Fallback OSV URL vulnerability');
+    expect(plain).toContain('https://osv.dev/vulnerability/GHSA-4444-5555-6666');
+    expect(plain).not.toContain('\x1b]8;;');
+
+    const origDescriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+    try {
+      const ttyRendered = formatTerminal(report, { color: true });
+      expect(ttyRendered).toContain(
+        '\x1b]8;;https://github.com/advisories/GHSA-1111-2222-3333\x07',
+      );
+    } finally {
+      if (origDescriptor) {
+        Object.defineProperty(process.stdout, 'isTTY', origDescriptor);
+      } else {
+        delete (process.stdout as { isTTY?: boolean }).isTTY;
+      }
+    }
+  });
 });
