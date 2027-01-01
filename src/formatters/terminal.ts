@@ -78,6 +78,12 @@ function formatDate(iso: string | undefined): string {
   return iso.slice(0, 10);
 }
 
+function formatOsc8Link(label: string, url: string): string {
+  // Reject control characters (ESC, BEL, etc.) before embedding a remote URL in an OSC 8 escape.
+  if (/[\x00-\x1f\x7f]/.test(url)) return label;
+  return `\x1b]8;;${url}\x07${label}\x1b]8;;\x07`;
+}
+
 /**
  * Render a colorized, screenshot-friendly terminal report for `why <pkg>`.
  */
@@ -85,7 +91,8 @@ export function formatTerminal(
   report: PackageReport,
   options: { color?: boolean; verbose?: boolean } = {},
 ): string {
-  const c = makeColors(options.color ?? colorsByDefault());
+  const useColor = options.color ?? colorsByDefault();
+  const c = makeColors(useColor);
   const lines: string[] = [];
 
   const versions = [...new Set(report.graph.instances.map((i) => i.version))];
@@ -266,13 +273,24 @@ export function formatTerminal(
     lines.push(`  ${c.green('✓')} No known OSV vulnerabilities`);
   }
   const isDuplicated = new Set(report.graph.instances.map((i) => i.version)).size > 1;
-  for (const vuln of report.vulnerabilities.vulnerabilities.slice(0, 5)) {
+  const isTty = useColor && Boolean(process.stdout.isTTY);
+  const vulns = report.vulnerabilities.vulnerabilities;
+  const shownVulns = options.verbose ? vulns : vulns.slice(0, 5);
+  for (const vuln of shownVulns) {
     const versions =
       isDuplicated && vuln.affectedVersions
         ? `(${vuln.affectedVersions.map((version) => `v${version}`).join(', ')}) `
         : '';
     const sev = vuln.severity ? `[${vuln.severity}] ` : '';
-    lines.push(`  ${c.red('✗')} ${c.bold(vuln.id)} ${versions}${c.red(sev)}${vuln.summary ?? ''}`);
+    const idText = vuln.url && isTty ? formatOsc8Link(c.bold(vuln.id), vuln.url) : c.bold(vuln.id);
+    lines.push(`  ${c.red('✗')} ${idText} ${versions}${c.red(sev)}${vuln.summary ?? ''}`);
+    if (vuln.url) {
+      lines.push(`    ${c.dim(vuln.url)}`);
+    }
+  }
+  if (!options.verbose && vulns.length > shownVulns.length) {
+    const rest = vulns.length - shownVulns.length;
+    lines.push(`  ${c.dim(`...and ${rest} more advisory(ies); --verbose for all`)}`);
   }
 
   // What would break
